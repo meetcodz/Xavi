@@ -1,45 +1,67 @@
 import { app, BrowserWindow, globalShortcut, ipcMain, dialog, screen, Menu, Tray, nativeImage, desktopCapturer } from 'electron';
 import path from 'path';
-import { spawn, execSync, execFile, ChildProcess } from 'child_process';
+import { spawn, execSync, ChildProcess } from 'child_process';
 import fs from 'fs';
 
-function stripWin32NonClientFrame(win: BrowserWindow) {
+interface Win32Api {
+  GetWindowLongPtrW: (hwnd: number, nIndex: number) => number | bigint;
+  SetWindowLongPtrW: (hwnd: number, nIndex: number, dwNewLong: number) => number | bigint;
+  SetWindowPos: (hwnd: number, after: number, x: number, y: number, cx: number, cy: number, flags: number) => boolean;
+  DwmSetWindowAttribute: (hwnd: number, attr: number, pvAttr: number[], cbAttr: number) => number;
+}
+
+let cachedWin32: Win32Api | null = null;
+
+function getWin32Api(): Win32Api | null {
+  if (process.platform !== 'win32') return null;
+  if (cachedWin32) return cachedWin32;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const koffi = require('koffi');
+    const user32 = koffi.load('user32.dll');
+    const dwmapi = koffi.load('dwmapi.dll');
+    cachedWin32 = {
+      GetWindowLongPtrW: user32.func('intptr __stdcall GetWindowLongPtrW(uintptr hWnd, int nIndex)'),
+      SetWindowLongPtrW: user32.func('intptr __stdcall SetWindowLongPtrW(uintptr hWnd, int nIndex, intptr dwNewLong)'),
+      SetWindowPos: user32.func('bool __stdcall SetWindowPos(uintptr hWnd, uintptr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags)'),
+      DwmSetWindowAttribute: dwmapi.func('long __stdcall DwmSetWindowAttribute(uintptr hwnd, uint dwAttribute, _In_ uint *pvAttribute, uint cbAttribute)'),
+    };
+    return cachedWin32;
+  } catch (err) {
+    console.warn('[Win32Frame] koffi unavailable:', err);
+    return null;
+  }
+}
+
+function stripWin32NonClientFrame(win: BrowserWindow, clickThrough = isClickThrough) {
   if (process.platform !== 'win32' || win.isDestroyed()) return;
+  const api = getWin32Api();
+  if (!api) return;
   try {
     const hwndBuf = win.getNativeWindowHandle();
     const hwnd =
       process.arch === 'x64'
-        ? hwndBuf.readBigUInt64LE(0).toString()
-        : hwndBuf.readUInt32LE(0).toString();
-    const psScript = `
-Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-public class Win32Frame {
-  [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")]
-  public static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
-  [DllImport("user32.dll", EntryPoint="SetWindowLongPtrW")]
-  public static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
-  [DllImport("user32.dll")]
-  public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
-  [DllImport("dwmapi.dll")]
-  public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
-}
-"@
-$h = [IntPtr]::new(${hwnd})
-$style = [Win32Frame]::GetWindowLongPtr($h, -16).ToInt64()
-$removeMask = 0x00C00000 -bor 0x00040000 -bor 0x00800000 -bor 0x00400000 -bor 0x00080000
-$newStyle = ($style -band (-bnot $removeMask)) -bor 0x80000000
-[Win32Frame]::SetWindowLongPtr($h, -16, [IntPtr]::new($newStyle)) | Out-Null
-$ncDisabled = 1
-[Win32Frame]::DwmSetWindowAttribute($h, 2, [ref]$ncDisabled, 4) | Out-Null
-$noRound = 1
-[Win32Frame]::DwmSetWindowAttribute($h, 33, [ref]$noRound, 4) | Out-Null
-$noBorder = [int]([uint32]"0xFFFFFFFE")
-[Win32Frame]::DwmSetWindowAttribute($h, 35, [ref]$noBorder, 4) | Out-Null
-[Win32Frame]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, 0, 0, 0x0027) | Out-Null
-`;
-    execFile('powershell', ['-NoProfile', '-NonInteractive', '-Command', psScript], { windowsHide: true }, () => {});
+        ? Number(hwndBuf.readBigUInt64LE(0))
+        : hwndBuf.readUInt32LE(0);
+
+    // Strip WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME | WS_SYSMENU, enforce WS_POPUP
+    const style = BigInt(api.GetWindowLongPtrW(hwnd, -16));
+    const removeMask = 0x00C00000n | 0x00040000n | 0x00800000n | 0x00400000n | 0x00080000n;
+    const newStyle = Number(((style & ~removeMask) | 0x80000000n) & 0xFFFFFFFFn);
+    api.SetWindowLongPtrW(hwnd, -16, newStyle);
+
+    // Mark as WS_EX_TOOLWINDOW (+ WS_EX_NOACTIVATE when locked) so DWM & window managers leave it undecorated
+    const exStyle = BigInt(api.GetWindowLongPtrW(hwnd, -20));
+    let newEx = exStyle | 0x00000080n;
+    if (clickThrough) newEx |= 0x08000000n;
+    else newEx &= ~0x08000000n;
+    api.SetWindowLongPtrW(hwnd, -20, Number(newEx & 0xFFFFFFFFn));
+
+    // Disable DWM non-client rendering, corner rounding, and border color
+    api.DwmSetWindowAttribute(hwnd, 2, [1], 4);
+    api.DwmSetWindowAttribute(hwnd, 33, [1], 4);
+    api.DwmSetWindowAttribute(hwnd, 35, [0xFFFFFFFE], 4);
+    api.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0027);
   } catch {
     // ignore
   }
@@ -140,7 +162,10 @@ function createTray() {
       click: () => {
         if (!overlayWindow) return;
         if (overlayWindow.isVisible()) overlayWindow.hide();
-        else overlayWindow.showInactive();
+        else {
+          overlayWindow.showInactive();
+          stripWin32NonClientFrame(overlayWindow, isClickThrough);
+        }
       },
     },
     {
@@ -149,7 +174,7 @@ function createTray() {
         if (!overlayWindow) return;
         isClickThrough = !isClickThrough;
         overlayWindow.setIgnoreMouseEvents(isClickThrough);
-        stripWin32NonClientFrame(overlayWindow);
+        stripWin32NonClientFrame(overlayWindow, isClickThrough);
         broadcastState();
       },
     },
@@ -205,7 +230,6 @@ function createOverlayWindow() {
     height: overlayH,
     x: Math.round((screenW - overlayW) / 2),
     y: 28,
-    type: 'toolbar',
     frame: false,
     thickFrame: false,
     autoHideMenuBar: true,
@@ -229,15 +253,21 @@ function createOverlayWindow() {
   overlayWindow.setAlwaysOnTop(true, 'screen-saver');
   overlayWindow.setContentProtection(isContentProtected);
   overlayWindow.setIgnoreMouseEvents(isClickThrough);
+  stripWin32NonClientFrame(overlayWindow, isClickThrough);
 
   const reStrip = () => {
-    if (overlayWindow) stripWin32NonClientFrame(overlayWindow);
+    if (overlayWindow) stripWin32NonClientFrame(overlayWindow, isClickThrough);
   };
-  overlayWindow.once('ready-to-show', reStrip);
+  overlayWindow.once('ready-to-show', () => {
+    reStrip();
+    setTimeout(reStrip, 80);
+  });
   overlayWindow.on('show', reStrip);
   overlayWindow.on('restore', reStrip);
   overlayWindow.on('focus', reStrip);
   overlayWindow.on('blur', reStrip);
+  overlayWindow.on('move', reStrip);
+  overlayWindow.on('always-on-top-changed', reStrip);
 
   overlayWindow.loadURL(getWindowUrl('overlay'));
   overlayWindow.on('closed', () => {
@@ -259,6 +289,7 @@ function registerShortcuts() {
       overlayWindow.hide();
     } else {
       overlayWindow.showInactive();
+      stripWin32NonClientFrame(overlayWindow, isClickThrough);
     }
   });
 
@@ -267,7 +298,7 @@ function registerShortcuts() {
     if (!overlayWindow) return;
     isClickThrough = !isClickThrough;
     overlayWindow.setIgnoreMouseEvents(isClickThrough);
-    stripWin32NonClientFrame(overlayWindow);
+    stripWin32NonClientFrame(overlayWindow, isClickThrough);
     broadcastState();
   });
 
@@ -311,7 +342,7 @@ app.whenReady().then(() => {
     isClickThrough = enabled;
     if (overlayWindow) {
       overlayWindow.setIgnoreMouseEvents(enabled);
-      stripWin32NonClientFrame(overlayWindow);
+      stripWin32NonClientFrame(overlayWindow, enabled);
     }
     broadcastState();
     return { isClickThrough };
@@ -319,7 +350,10 @@ app.whenReady().then(() => {
 
   ipcMain.handle('overlay:set-content-protection', (_e, enabled: boolean) => {
     isContentProtected = enabled;
-    overlayWindow?.setContentProtection(enabled);
+    if (overlayWindow) {
+      overlayWindow.setContentProtection(enabled);
+      stripWin32NonClientFrame(overlayWindow, isClickThrough);
+    }
     broadcastState();
     return { isContentProtected };
   });
@@ -331,6 +365,7 @@ app.whenReady().then(() => {
       return false;
     } else {
       overlayWindow.showInactive();
+      stripWin32NonClientFrame(overlayWindow, isClickThrough);
       return true;
     }
   });
