@@ -19,10 +19,11 @@ except ImportError:
 
 SAMPLE_RATE = 16000
 SPEECH_RMS_THRESHOLD = 0.014
-SILENCE_END_SECONDS = 0.9
+SILENCE_END_QUESTION = 0.85
+SILENCE_END_STATEMENT = 1.25
 INTERIM_INTERVAL_SECONDS = 0.85
 MIN_SPEECH_SECONDS = 0.45
-MAX_UTTERANCE_SECONDS = 18.0
+MAX_UTTERANCE_SECONDS = 20.0
 
 _FILLER_PHRASES = {
     "yeah", "yes", "yep", "yup", "no", "nope", "ok", "okay", "k",
@@ -95,6 +96,7 @@ class LocalWhisperSTT:
 
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
+        self.initial_prompt: str = ""
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -109,15 +111,17 @@ class LocalWhisperSTT:
             self._thread.join(timeout=2.0)
             self._thread = None
 
-    def _transcribe_buffer(self, audio: np.ndarray) -> str:
+    def _transcribe_buffer(self, audio: np.ndarray, beam_size: int = 2) -> str:
         model = self.model_holder.get(self.on_status)
-        segments, _ = model.transcribe(
-            audio,
-            language="en",
-            beam_size=1,
-            vad_filter=True,
-            without_timestamps=True,
-        )
+        kwargs = {
+            "language": "en",
+            "beam_size": beam_size,
+            "vad_filter": True,
+            "without_timestamps": True,
+        }
+        if self.initial_prompt:
+            kwargs["initial_prompt"] = self.initial_prompt[:220]
+        segments, _ = model.transcribe(audio, **kwargs)
         return " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
 
     def _run(self) -> None:
@@ -134,6 +138,7 @@ class LocalWhisperSTT:
         last_interim_time = 0.0
         last_level_time = 0.0
         speech_start_time = 0.0
+        last_interim_text = ""
 
         while not self._stop_event.is_set():
             try:
@@ -154,6 +159,7 @@ class LocalWhisperSTT:
                         speech_start_time = now
                         utterance_id = str(uuid.uuid4())
                         utterance_chunks = []
+                        last_interim_text = ""
                     utterance_chunks.append(chunk)
                     last_speech_time = now
                 elif in_speech:
@@ -168,22 +174,29 @@ class LocalWhisperSTT:
             if (
                 speech_duration >= MIN_SPEECH_SECONDS
                 and (now - last_interim_time) >= INTERIM_INTERVAL_SECONDS
-                and silence_duration < SILENCE_END_SECONDS
+                and silence_duration < SILENCE_END_QUESTION
             ):
                 last_interim_time = now
                 audio = np.concatenate(utterance_chunks)
-                text = self._transcribe_buffer(audio)
+                text = self._transcribe_buffer(audio, beam_size=1)
                 if text:
+                    last_interim_text = text
                     ts = datetime.now().strftime("%H:%M:%S")
                     self.on_transcript(utterance_id, self.speaker_label, text, False, ts)
 
-            if silence_duration >= SILENCE_END_SECONDS or speech_duration >= MAX_UTTERANCE_SECONDS:
+            required_silence = (
+                SILENCE_END_QUESTION
+                if last_interim_text.rstrip().endswith("?")
+                else SILENCE_END_STATEMENT
+            )
+            if silence_duration >= required_silence or speech_duration >= MAX_UTTERANCE_SECONDS:
                 audio = np.concatenate(utterance_chunks)
                 in_speech = False
                 utterance_chunks = []
+                last_interim_text = ""
 
                 if len(audio) >= int(SAMPLE_RATE * MIN_SPEECH_SECONDS):
-                    text = self._transcribe_buffer(audio)
+                    text = self._transcribe_buffer(audio, beam_size=2)
                     if text:
                         ts = datetime.now().strftime("%H:%M:%S")
                         self.on_transcript(utterance_id, self.speaker_label, text, True, ts)

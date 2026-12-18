@@ -96,6 +96,8 @@ class TestLiveGeminiOutputs(unittest.TestCase):
         how_cue, what = asyncio.run(run())
         self.assertTrue(how_cue)
         self.assertTrue(len(what) > 15)
+        for banned in ("cleanly", "centrally", "successfully", "fully on track"):
+            self.assertNotIn(banned, what.lower())
 
     def test_generate_meeting_summary_sections(self):
         async def run():

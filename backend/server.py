@@ -69,6 +69,13 @@ class CopilotHub:
             on_status=self._on_status_threadsafe,
             on_level=self._on_level_threadsafe,
         )
+        self._sync_stt_prompt()
+
+    def _sync_stt_prompt(self) -> None:
+        if self.context:
+            hint = " ".join(self.context.split()[:35])
+            self.speaker_stt.initial_prompt = hint
+            self.mic_stt.initial_prompt = hint
 
     def _load_settings(self) -> None:
         if not os.path.isfile(SETTINGS_PATH):
@@ -336,6 +343,7 @@ async def websocket_endpoint(ws: WebSocket):
                     hub.speaker_device_index = int(idx) if idx is not None else None
                     hub.speaker_capture.device_index = hub.speaker_device_index
                 hub._save_settings()
+                hub._sync_stt_prompt()
                 await hub.broadcast(hub.state_payload())
                 await hub.broadcast(
                     {"type": "status_log", "message": "Settings & context saved.", "level": "info"}
@@ -369,6 +377,7 @@ async def websocket_endpoint(ws: WebSocket):
                     brief, source = await hub.ai.compile_pr_brief(repo, extra)
                     hub.context = brief
                     hub._save_settings()
+                    hub._sync_stt_prompt()
                     await hub.broadcast({"type": "brief_compiled", "brief": brief, "source": source})
                     await hub.broadcast(hub.state_payload())
                 except Exception as exc:

@@ -22,18 +22,18 @@ except ImportError:
 
 
 TONE_INSTRUCTIONS = {
-    "conversational": "Warm, natural spoken English. Sound like a thoughtful teammate talking live, not reading an essay.",
-    "confident": "Crisp, direct, and decisive. Lead with the answer in the first sentence, then back it up briefly.",
-    "technical": "Precise and engineering-focused. Name exact components, tradeoffs, and edge cases clearly.",
-    "collaborative": "Open, constructive, and appreciative. Acknowledge the question and invite alignment.",
+    "conversational": "Natural, relaxed spoken English — use contractions (we're, it's, didn't), short clauses, and everyday words like talking to a teammate.",
+    "confident": "Crisp, grounded, and decisive — answer in the first 8 words, skip hedging, and own the tradeoff.",
+    "technical": "Sharp engineering peer — name exact mechanisms and tradeoffs plainly without sounding like a textbook.",
+    "collaborative": "Warm, open, and constructive — validate their point briefly, share yours, and invite alignment.",
 }
 
 PROFILE_INSTRUCTIONS = {
-    "general": "General meeting: balance clarity, brevity, and helpfulness.",
-    "standup": "Daily standup: keep replies ultra-brief (1-2 sentences), focused on progress, blockers, and next steps.",
-    "pr_review": "Technical / PR review: highlight design choices, tradeoffs, edge cases, and verification clearly.",
-    "client": "Client / stakeholder call: emphasize business value, timeline confidence, and clear next steps without jargon.",
-    "interview": "Interview / deep dive: structure answers with Situation/Decision/Result and concrete examples.",
+    "general": "General meeting: sound like an engaged human teammate. Keep it clear and conversational.",
+    "standup": "Daily standup: 1-2 short punchy sentences covering progress, blockers, and next step.",
+    "pr_review": "Code / PR review: explain the 'why' behind your approach, the key tradeoff, and how it's verified.",
+    "client": "Client / stakeholder call: focus on outcome, clarity, and timeline confidence without internal jargon.",
+    "interview": "Interview / deep dive: lead with the direct answer, then give one concrete reason or example.",
 }
 
 IGNORE_DIRS = {
@@ -114,15 +114,31 @@ def _collect_git_context(repo_path: str) -> str:
     return "\n\n".join(sections)
 
 
-def _retrieve_relevant_code(repo_path: str, query: str, max_chars: int = 9000) -> str:
-    """Fast (<50ms) local code search skipping node_modules/.venv for low-latency answers."""
+_QUERY_STOPWORDS = {
+    "about", "after", "could", "does", "from", "have", "heavy", "here",
+    "into", "just", "like", "load", "make", "more", "most", "much",
+    "need", "only", "over", "really", "should", "some", "such", "take",
+    "taking", "than", "that", "them", "then", "there", "these", "they",
+    "this", "time", "under", "usage", "used", "using", "very", "want",
+    "were", "what", "when", "where", "which", "while", "will", "with",
+    "work", "worried", "would", "your",
+}
+
+
+def _retrieve_relevant_code(
+    repo_path: str, query: str, max_chars: int = 5000, min_score: int = 8
+) -> str:
+    """Fast (<50ms) local code search skipping ignored dirs; only returns genuine matches."""
     if not repo_path or not os.path.isdir(repo_path):
         return ""
 
     tokens = [
         t for t in re.split(r"[^a-zA-Z0-9_]+", query.lower())
-        if len(t) >= 3
+        if len(t) >= 3 and t not in _QUERY_STOPWORDS
     ]
+    if not tokens:
+        return ""
+
     scored_files: list[tuple[int, str, str]] = []
 
     for root, dirs, files in os.walk(repo_path):
@@ -149,14 +165,14 @@ def _retrieve_relevant_code(repo_path: str, query: str, max_chars: int = 9000) -
                     score += 8
                 score += min(content_lower.count(tok), 6)
 
-            if score > 0 or not tokens:
+            if score >= min_score:
                 scored_files.append((score, rel, content))
 
     scored_files.sort(key=lambda x: x[0], reverse=True)
     out_parts: list[str] = []
     total = 0
-    for score, rel, content in scored_files[:4]:
-        snippet = content[:3000]
+    for score, rel, content in scored_files[:3]:
+        snippet = content[:2200]
         block = f"### File: {rel}\n{snippet}"
         if total + len(block) > max_chars:
             break
@@ -277,7 +293,7 @@ class MeetingAIEngine:
         """Builds a structured meeting brief from the repo/PR in ~2-3s without blocking."""
         git_ctx = await asyncio.to_thread(_collect_git_context, repo_path)
         code_ctx = await asyncio.to_thread(
-            _retrieve_relevant_code, repo_path, extra_notes or "main server app", 8000
+            _retrieve_relevant_code, repo_path, extra_notes or "main server app", 8000, 0
         )
 
         prompt = (
@@ -334,17 +350,24 @@ class MeetingAIEngine:
         history = "\n".join(recent_transcript[-10:]) if recent_transcript else "(none yet)"
 
         system_prompt = (
-            "You are a real-time meeting copilot whispering the exact spoken reply to the user.\n"
+            "You are Xavi, whispering the EXACT words the user can say out loud right now in a live meeting.\n"
             f"Meeting type: {profile_desc}\n"
             f"Tone & style: {tone_desc}\n\n"
-            "STRICT RULES:\n"
-            "- Ground your answer ONLY in the Meeting/PR/Code Context, screen image (if provided), and live conversation.\n"
-            "- If the context doesn't cover a detail, say so naturally rather than inventing facts.\n"
-            f"- {length_rule} No markdown headers or code blocks.\n"
-            "- Format your output EXACTLY like this (no angle brackets):\n"
-            "HOW_TO_SAY: one short cue on delivery and tone\n"
+            "HOW REAL HUMANS SPEAK IN MEETINGS (CRITICAL):\n"
+            "- Sound like a sharp, natural person talking live — NEVER like written prose or corporate AI.\n"
+            "- Use contractions (we're, it's, that's, didn't, don't) and varied, natural spoken flow — never start every answer the same way (mix direct openings, 'So basically...', 'Good call —', 'Right, the main thing is...', etc., and avoid repeating 'Yeah').\n"
+            "- Answer the REAL intent/subtext behind what they asked, not just a literal echo of the prompt.\n"
+            "- BANNED ROBOTIC WORDS/PHRASES: 'primarily', 'cleanly', 'centrally', 'successfully', 'fully on track', 'dedicated layer', 'leverage', 'utilize', 'furthermore', 'delighted to', 'I appreciate you asking'.\n"
+            "- NEVER say 'I don't have enough context' or refuse. Use the Meeting/PR Context for specifics; for general engineering/product reasoning, answer directly and confidently like an experienced peer.\n"
+            f"- {length_rule} Plain text only — no markdown, no bullet lists, no code backticks, no quotation marks around the whole reply.\n\n"
+            "EXAMPLE OF WEAK (NEVER DO THIS):\n"
+            "\"We moved JWT validation cleanly into the middleware to secure all routes centrally. All unit tests are passing successfully, and we are fully on track to deploy tomorrow.\"\n"
+            "EXAMPLE OF NATURAL (DO THIS):\n"
+            "\"Yeah, it took a bit longer because I pulled JWT validation out of each route and put it into one shared middleware. That's all wrapped up now — the tests pass and we're good to ship tomorrow.\"\n\n"
+            "OUTPUT FORMAT (exact markers, no markdown bolding):\n"
+            "HOW_TO_SAY: one practical coaching cue on pacing, framing, or what to emphasize\n"
             "WHAT_TO_SAY:\n"
-            "<the exact natural spoken words to say>\n\n"
+            "<the exact natural words to say aloud>\n\n"
             f"=== MEETING / PR / CODE CONTEXT ===\n{context or '(No pre-meeting context provided)'}\n"
         )
         if running_summary.strip():
@@ -352,8 +375,8 @@ class MeetingAIEngine:
 
         user_prompt = (
             f"Recent conversation:\n{history}\n\n"
-            f"Latest statement/question from the other person:\n\"{question}\"\n\n"
-            "Give the user what to say right now."
+            f"They just said:\n\"{question}\"\n\n"
+            "Give me the exact natural response to say right now."
         )
 
         contents: object = user_prompt
@@ -372,8 +395,8 @@ class MeetingAIEngine:
             contents=contents,
             config=types.GenerateContentConfig(
                 system_instruction=system_prompt,
-                temperature=0.3,
-                thinking_config=types.ThinkingConfig(thinking_budget=0),
+                temperature=0.6,
+                thinking_config=types.ThinkingConfig(thinking_budget=256),
             ),
         )
 
@@ -391,10 +414,16 @@ class MeetingAIEngine:
                 continue
 
             buffer += text
-            if "WHAT_TO_SAY:" in buffer:
-                before, after = buffer.split("WHAT_TO_SAY:", 1)
+            norm = buffer.replace("**WHAT_TO_SAY:**", "WHAT_TO_SAY:").replace("**WHAT_TO_SAY**:", "WHAT_TO_SAY:")
+            if "WHAT_TO_SAY:" in norm:
+                before, after = norm.split("WHAT_TO_SAY:", 1)
                 if not sent_how:
-                    how = before.replace("HOW_TO_SAY:", "").strip()
+                    how = (
+                        before.replace("**HOW_TO_SAY:**", "")
+                        .replace("**HOW_TO_SAY**:", "")
+                        .replace("HOW_TO_SAY:", "")
+                        .strip(" \r\n*-")
+                    )
                     yield (how, None)
                     sent_how = True
                 in_what = True
@@ -404,7 +433,7 @@ class MeetingAIEngine:
                 buffer = ""
 
         if not in_what and buffer:
-            yield ("Speak naturally and concisely.", buffer.strip())
+            yield ("Keep it conversational and lead with the main point.", buffer.strip())
 
     async def stream_antigravity_answer(
         self,
@@ -418,7 +447,9 @@ class MeetingAIEngine:
     ) -> AsyncGenerator[tuple[str | None, str | None], None]:
         """Fast (<2s) code-aware reply grounded in local repo files + git diff + Antigravity brief."""
         code_ctx = await asyncio.to_thread(_retrieve_relevant_code, repo_path, question)
-        git_ctx = await asyncio.to_thread(_collect_git_context, repo_path)
+        git_ctx = ""
+        if code_ctx or not context.strip():
+            git_ctx = (await asyncio.to_thread(_collect_git_context, repo_path))[:3500]
         merged_ctx = "\n\n".join(p for p in [context, git_ctx, code_ctx] if p)
 
         async for how, delta in self.stream_fast_answer(
