@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AnswerMode, DisplayInfo, MeetingProfile, OverlayState, TonePreset } from '../types';
 import { useCopilotSocket } from '../wsClient';
+import { useSmoothText } from '../useSmoothText';
 
 export function PrepView() {
   const {
@@ -14,6 +15,7 @@ export function PrepView() {
     statusLog,
     send,
   } = useCopilotSocket();
+  const smooth = useSmoothText(answer.whatToSay, answer.isStreaming);
   const [copiedSummary, setCopiedSummary] = useState(false);
 
   const [repoPath, setRepoPath] = useState('');
@@ -445,15 +447,18 @@ export function PrepView() {
           </button>
         </div>
 
-        {(answer.whatToSay || answer.isStreaming) && (
+        {(smooth.text || smooth.isRevealing) && (
           <div className="preview-box">
             <div style={{ fontSize: 11, color: '#93c5fd', fontWeight: 600 }}>
-              {answer.isStreaming
+              {smooth.isRevealing
                 ? `Streaming (${answer.source})...`
                 : `Output (${answer.source})`}
               {answer.howToSay ? ` — ${answer.howToSay}` : ''}
             </div>
-            <div>{answer.whatToSay || 'Waiting for first token...'}</div>
+            <div>
+              {smooth.text || 'Waiting for first token...'}
+              {smooth.isRevealing && <span className="hud-caret" />}
+            </div>
           </div>
         )}
       </div>

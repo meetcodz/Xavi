@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import { OverlayState } from '../types';
 import { useCopilotSocket } from '../wsClient';
+import { useSmoothText } from '../useSmoothText';
 
 export function OverlayView() {
   const { connected, backendState, transcripts, answer, send } = useCopilotSocket();
+  const smooth = useSmoothText(answer.whatToSay, answer.isStreaming);
   const [overlayState, setOverlayState] = useState<OverlayState>({
     isClickThrough: true,
     isContentProtected: true,
@@ -107,15 +109,15 @@ export function OverlayView() {
               : 'Idle — start listening in Prep'}
           </div>
           <div className="hud-question-pill">
-            {answer.isStreaming
+            {smooth.isRevealing
               ? answer.source === 'antigravity'
                 ? 'Xavi · PR thinking...'
                 : answer.source === 'screen'
                 ? 'Xavi · Screen thinking...'
                 : 'Thinking...'
-              : answer.source === 'antigravity' && answer.whatToSay
+              : answer.source === 'antigravity' && smooth.text
               ? 'Xavi · PR'
-              : answer.source === 'screen' && answer.whatToSay
+              : answer.source === 'screen' && smooth.text
               ? 'Xavi · Screen'
               : 'What should I say?'}
           </div>
@@ -126,8 +128,11 @@ export function OverlayView() {
         )}
 
         <div className="hud-answer-text">
-          {answer.whatToSay ||
-            'When the other person finishes speaking, your natural response grounded in your PR & context will appear here.'}
+          {smooth.text ||
+            (answer.isStreaming
+              ? ''
+              : 'When the other person finishes speaking, your natural response grounded in your PR & context will appear here.')}
+          {smooth.isRevealing && <span className="hud-caret" />}
         </div>
       </div>
 
@@ -220,7 +225,7 @@ export function OverlayView() {
         </div>
 
         <div className="hud-tool-group">
-          {answer.whatToSay && !answer.isStreaming && (
+          {answer.whatToSay && !smooth.isRevealing && (
             <>
               <button
                 className="hud-icon-btn"
