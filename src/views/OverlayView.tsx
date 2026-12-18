@@ -9,6 +9,7 @@ export function OverlayView() {
     isContentProtected: true,
   });
   const [followUp, setFollowUp] = useState('');
+  const [copiedReply, setCopiedReply] = useState(false);
 
   useEffect(() => {
     window.copilotAPI?.getOverlayState().then(setOverlayState);
@@ -19,10 +20,15 @@ export function OverlayView() {
     const unsubDeep = window.copilotAPI?.onDeepAsk(() => {
       send({ type: 'trigger_answer', mode: 'antigravity' });
     });
+    const unsubScreen = window.copilotAPI?.onScreenAsk(async () => {
+      const imageBase64 = await window.copilotAPI?.captureScreenBase64();
+      send({ type: 'trigger_answer', mode: 'screen', imageBase64 });
+    });
     return () => {
       unsubState?.();
       unsubTrigger?.();
       unsubDeep?.();
+      unsubScreen?.();
     };
   }, [send]);
 
@@ -104,9 +110,13 @@ export function OverlayView() {
             {answer.isStreaming
               ? answer.source === 'antigravity'
                 ? 'Xavi · PR thinking...'
+                : answer.source === 'screen'
+                ? 'Xavi · Screen thinking...'
                 : 'Thinking...'
               : answer.source === 'antigravity' && answer.whatToSay
               ? 'Xavi · PR'
+              : answer.source === 'screen' && answer.whatToSay
+              ? 'Xavi · Screen'
               : 'What should I say?'}
           </div>
         </div>
@@ -157,6 +167,21 @@ export function OverlayView() {
         <div className="hud-tool-group">
           <button
             className="hud-icon-btn"
+            title="Analyze Screen + Question (Ctrl+Shift+S)"
+            aria-label="Analyze Screen"
+            onClick={async () => {
+              const imageBase64 = await window.copilotAPI?.captureScreenBase64();
+              send({ type: 'trigger_answer', mode: 'screen', imageBase64 });
+            }}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+              <circle cx="8.5" cy="8.5" r="1.5" />
+              <polyline points="21 15 16 10 5 21" />
+            </svg>
+          </button>
+          <button
+            className="hud-icon-btn"
             title="Open Xavi Prep & Controls"
             aria-label="Open Prep & Controls"
             onClick={() => window.copilotAPI?.focusPrepWindow()}
@@ -195,6 +220,20 @@ export function OverlayView() {
         </div>
 
         <div className="hud-tool-group">
+          {answer.whatToSay && (
+            <button
+              className="hud-icon-btn"
+              style={{ width: 'auto', padding: '0 6px', fontSize: 11.5 }}
+              onClick={async () => {
+                await navigator.clipboard.writeText(answer.whatToSay);
+                setCopiedReply(true);
+                setTimeout(() => setCopiedReply(false), 1500);
+              }}
+              title="Copy reply"
+            >
+              {copiedReply ? 'Copied' : 'Copy'}
+            </button>
+          )}
           <button
             className="hud-icon-btn"
             style={{ width: 'auto', padding: '0 6px', fontSize: 11.5 }}

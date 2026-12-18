@@ -1,6 +1,7 @@
 """AI Engine: Fast Code-Aware Gemini Flash Streaming + Antigravity SDK Bridge."""
 
 import asyncio
+import base64
 import os
 import re
 import subprocess
@@ -38,6 +39,7 @@ IGNORE_DIRS = {
     "build",
     ".next",
     ".cache",
+    "tests",
 }
 
 CODE_EXTS = {
@@ -304,20 +306,22 @@ class MeetingAIEngine:
         context: str,
         recent_transcript: list[str],
         tone: str,
+        image_base64: str | None = None,
+        running_summary: str = "",
     ) -> AsyncGenerator[tuple[str | None, str | None], None]:
-        """Streams (how_to_say, what_to_say_delta) using Gemini Flash (<1-2s)."""
+        """Streams (how_to_say, what_to_say_delta) using Gemini Flash (<1-2s), optionally with screen image."""
         if not self._client:
             yield ("Set GEMINI_API_KEY in backend/.env", "Missing GEMINI_API_KEY.")
             return
 
         tone_desc = TONE_INSTRUCTIONS.get(tone, TONE_INSTRUCTIONS["conversational"])
-        history = "\n".join(recent_transcript[-8:]) if recent_transcript else "(none yet)"
+        history = "\n".join(recent_transcript[-10:]) if recent_transcript else "(none yet)"
 
         system_prompt = (
             "You are a real-time meeting copilot whispering the exact spoken reply to the user.\n"
             f"Tone & style: {tone_desc}\n\n"
             "STRICT RULES:\n"
-            "- Ground your answer ONLY in the Meeting/PR/Code Context below and the live conversation.\n"
+            "- Ground your answer ONLY in the Meeting/PR/Code Context, screen image (if provided), and live conversation.\n"
             "- If the context doesn't cover a detail, say so naturally rather than inventing facts.\n"
             "- Write in natural, spoken English (2-4 short sentences, easy to read aloud). No markdown headers or code blocks.\n"
             "- Format your output EXACTLY like this (no angle brackets):\n"
@@ -326,6 +330,8 @@ class MeetingAIEngine:
             "<the exact natural spoken words to say>\n\n"
             f"=== MEETING / PR / CODE CONTEXT ===\n{context or '(No pre-meeting context provided)'}\n"
         )
+        if running_summary.strip():
+            system_prompt += f"\n=== EARLIER IN THIS MEETING ===\n{running_summary.strip()}\n"
 
         user_prompt = (
             f"Recent conversation:\n{history}\n\n"
@@ -333,9 +339,20 @@ class MeetingAIEngine:
             "Give the user what to say right now."
         )
 
+        contents: object = user_prompt
+        if image_base64:
+            try:
+                img_bytes = base64.b64decode(image_base64)
+                contents = [
+                    types.Part.from_bytes(data=img_bytes, mime_type="image/jpeg"),
+                    user_prompt + "\n(Use what is visible on the shared screen above to answer accurately.)",
+                ]
+            except Exception:
+                contents = user_prompt
+
         stream = await self._client.aio.models.generate_content_stream(
             model="gemini-2.5-flash",
-            contents=user_prompt,
+            contents=contents,
             config=types.GenerateContentConfig(
                 system_instruction=system_prompt,
                 temperature=0.3,
@@ -389,6 +406,25 @@ class MeetingAIEngine:
             question, merged_ctx, recent_transcript or [], tone
         ):
             yield (how, delta)
+
+    async def compress_history(self, lines: list[str], previous_summary: str = "") -> str:
+        """Compresses older conversation turns into 3 concise bullets for long meetings."""
+        if not self._client or not lines:
+            return previous_summary
+        prompt = (
+            "Summarize these meeting turns into 3 ultra-short bullet points (facts/decisions only).\n"
+            f"Previous summary:\n{previous_summary or '(none)'}\n\n"
+            "New turns:\n" + "\n".join(lines)
+        )
+        res = await self._client.aio.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                temperature=0.2,
+                thinking_config=types.ThinkingConfig(thinking_budget=0),
+            ),
+        )
+        return (res.text or previous_summary).strip()
 
     async def generate_meeting_summary(
         self,

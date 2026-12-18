@@ -21,9 +21,11 @@ export interface CopilotAPI {
   focusPrepWindow: () => Promise<void>;
   getDisplays: () => Promise<DisplayInfo[]>;
   setDisplay: (displayId: number) => Promise<void>;
+  captureScreenBase64: () => Promise<string | null>;
   onOverlayState: (cb: (state: OverlayState) => void) => () => void;
   onTriggerAnswer: (cb: () => void) => () => void;
   onDeepAsk: (cb: () => void) => () => void;
+  onScreenAsk: (cb: () => void) => () => void;
 }
 
 declare global {
@@ -45,7 +47,7 @@ export interface AnswerState {
   howToSay: string;
   whatToSay: string;
   isStreaming: boolean;
-  source: 'fast' | 'antigravity';
+  source: 'fast' | 'antigravity' | 'screen';
 }
 
 export type TonePreset =

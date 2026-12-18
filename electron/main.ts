@@ -1,4 +1,4 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, dialog, screen, Menu } from 'electron';
+import { app, BrowserWindow, globalShortcut, ipcMain, dialog, screen, Menu, desktopCapturer } from 'electron';
 import path from 'path';
 import { spawn, execSync, execFile, ChildProcess } from 'child_process';
 import fs from 'fs';
@@ -218,10 +218,16 @@ function registerShortcuts() {
     prepWindow?.webContents.send('hotkey:trigger-answer');
   });
 
-  // Deep Antigravity repo query
+  // Deep PR / codebase query
   globalShortcut.register('CommandOrControl+Shift+D', () => {
     overlayWindow?.webContents.send('hotkey:deep-ask');
     prepWindow?.webContents.send('hotkey:deep-ask');
+  });
+
+  // Screen-aware reply (captures screen excluding Xavi + latest transcript)
+  globalShortcut.register('CommandOrControl+Shift+S', () => {
+    overlayWindow?.webContents.send('hotkey:screen-ask');
+    prepWindow?.webContents.send('hotkey:screen-ask');
   });
 }
 
@@ -306,6 +312,21 @@ app.whenReady().then(() => {
     const x = target.workArea.x + Math.round((target.workArea.width - bounds.width) / 2);
     const y = target.workArea.y + 24;
     overlayWindow.setPosition(x, y);
+  });
+
+  ipcMain.handle('screen:capture-base64', async () => {
+    try {
+      const sources = await desktopCapturer.getSources({
+        types: ['screen'],
+        thumbnailSize: { width: 1280, height: 720 },
+      });
+      const primary = sources[0];
+      if (!primary) return null;
+      const jpeg = primary.thumbnail.toJPEG(75);
+      return jpeg.toString('base64');
+    } catch {
+      return null;
+    }
   });
 });
 

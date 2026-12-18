@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld('copilotAPI', {
   focusPrepWindow: (): Promise<void> => ipcRenderer.invoke('window:focus-prep'),
   getDisplays: () => ipcRenderer.invoke('overlay:get-displays'),
   setDisplay: (displayId: number) => ipcRenderer.invoke('overlay:set-display', displayId),
+  captureScreenBase64: (): Promise<string | null> => ipcRenderer.invoke('screen:capture-base64'),
   onOverlayState: (cb: (state: OverlayState) => void) => {
     const listener = (_e: unknown, state: OverlayState) => cb(state);
     ipcRenderer.on('overlay:state', listener);
@@ -31,5 +32,10 @@ contextBridge.exposeInMainWorld('copilotAPI', {
     const listener = () => cb();
     ipcRenderer.on('hotkey:deep-ask', listener);
     return () => ipcRenderer.removeListener('hotkey:deep-ask', listener);
+  },
+  onScreenAsk: (cb: () => void) => {
+    const listener = () => cb();
+    ipcRenderer.on('hotkey:screen-ask', listener);
+    return () => ipcRenderer.removeListener('hotkey:screen-ask', listener);
   },
 });

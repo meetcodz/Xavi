@@ -3,6 +3,11 @@ import { AnswerMode, AnswerState, TonePreset, TranscriptLine } from './types';
 
 const WS_URL = 'ws://127.0.0.1:8765/ws';
 
+export interface AudioDevice {
+  index: number;
+  name: string;
+}
+
 export interface BackendState {
   isListening: boolean;
   sttMode: string;
@@ -13,6 +18,8 @@ export interface BackendState {
   defaultMode: AnswerMode;
   includeMic: boolean;
   skipFiller: boolean;
+  speakerDeviceIndex: number | null;
+  audioDevices: AudioDevice[];
 }
 
 export function useCopilotSocket() {
@@ -28,6 +35,8 @@ export function useCopilotSocket() {
     defaultMode: 'antigravity',
     includeMic: false,
     skipFiller: true,
+    speakerDeviceIndex: null,
+    audioDevices: [],
   });
   const [transcripts, setTranscripts] = useState<TranscriptLine[]>([]);
   const [answer, setAnswer] = useState<AnswerState>({
@@ -80,6 +89,9 @@ export function useCopilotSocket() {
                 defaultMode: msg.defaultMode === 'fast' ? 'fast' : 'antigravity',
                 includeMic: Boolean(msg.includeMic),
                 skipFiller: msg.skipFiller !== undefined ? Boolean(msg.skipFiller) : true,
+                speakerDeviceIndex:
+                  msg.speakerDeviceIndex !== undefined ? msg.speakerDeviceIndex : null,
+                audioDevices: Array.isArray(msg.audioDevices) ? msg.audioDevices : [],
               });
               if (typeof msg.context === 'string') {
                 setCompiledBrief(msg.context);
@@ -123,7 +135,12 @@ export function useCopilotSocket() {
                 howToSay: '',
                 whatToSay: '',
                 isStreaming: true,
-                source: msg.source === 'antigravity' ? 'antigravity' : 'fast',
+                source:
+                  msg.source === 'antigravity'
+                    ? 'antigravity'
+                    : msg.source === 'screen'
+                    ? 'screen'
+                    : 'fast',
               });
               break;
             case 'answer_delta':

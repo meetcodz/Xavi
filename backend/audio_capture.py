@@ -27,10 +27,32 @@ def _resample_to_16k_mono(data: np.ndarray, src_rate: int, channels: int) -> np.
     return np.interp(x_new, x_old, data).astype(np.float32)
 
 
+def list_loopback_devices() -> list[dict]:
+    """Lists available Windows WASAPI loopback (speaker/headphone) devices."""
+    if pyaudio is None:
+        return []
+    p = pyaudio.PyAudio()
+    devices: list[dict] = []
+    try:
+        for dev in p.get_loopback_device_info_generator():
+            devices.append({"index": int(dev["index"]), "name": str(dev["name"])})
+    except Exception:
+        pass
+    finally:
+        p.terminate()
+    return devices
+
+
 class _BaseAudioCapture:
-    def __init__(self, audio_queue: "queue.Queue[np.ndarray]", loopback: bool):
+    def __init__(
+        self,
+        audio_queue: "queue.Queue[np.ndarray]",
+        loopback: bool,
+        device_index: int | None = None,
+    ):
         self.audio_queue = audio_queue
         self.loopback = loopback
+        self.device_index = device_index
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -52,6 +74,8 @@ class _BaseAudioCapture:
             self._thread = None
 
     def _select_device(self, p: "pyaudio.PyAudio") -> dict:
+        if self.device_index is not None:
+            return p.get_device_info_by_index(self.device_index)
         wasapi_info = p.get_host_api_info_by_type(pyaudio.paWASAPI)
         if self.loopback:
             default_speakers = p.get_device_info_by_index(wasapi_info["defaultOutputDevice"])
@@ -102,10 +126,10 @@ class _BaseAudioCapture:
 
 
 class WasapiLoopbackCapture(_BaseAudioCapture):
-    """Captures default Windows speaker output (the other person)."""
+    """Captures Windows speaker/headphone output (the other person)."""
 
-    def __init__(self, audio_queue: "queue.Queue[np.ndarray]"):
-        super().__init__(audio_queue, loopback=True)
+    def __init__(self, audio_queue: "queue.Queue[np.ndarray]", device_index: int | None = None):
+        super().__init__(audio_queue, loopback=True, device_index=device_index)
 
 
 class MicCapture(_BaseAudioCapture):

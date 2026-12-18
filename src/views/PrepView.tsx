@@ -22,6 +22,7 @@ export function PrepView() {
   const [defaultMode, setDefaultMode] = useState<AnswerMode>('antigravity');
   const [includeMic, setIncludeMic] = useState(false);
   const [skipFiller, setSkipFiller] = useState(true);
+  const [speakerDeviceIndex, setSpeakerDeviceIndex] = useState<number | null>(null);
   const [testQuestion, setTestQuestion] = useState('');
   const [displays, setDisplays] = useState<DisplayInfo[]>([]);
   const [selectedDisplay, setSelectedDisplay] = useState<number>(0);
@@ -49,12 +50,14 @@ export function PrepView() {
     setDefaultMode(backendState.defaultMode);
     setIncludeMic(backendState.includeMic);
     setSkipFiller(backendState.skipFiller);
+    setSpeakerDeviceIndex(backendState.speakerDeviceIndex);
   }, [
     backendState.repoPath,
     backendState.tone,
     backendState.defaultMode,
     backendState.includeMic,
     backendState.skipFiller,
+    backendState.speakerDeviceIndex,
     repoPath,
   ]);
 
@@ -97,6 +100,7 @@ export function PrepView() {
       defaultMode,
       includeMic,
       skipFiller,
+      speakerDeviceIndex,
     });
   };
 
@@ -282,6 +286,22 @@ export function PrepView() {
             />
             Include my mic (so Xavi knows what I said)
           </label>
+          {backendState.audioDevices.length > 0 && (
+            <select
+              value={speakerDeviceIndex === null ? '' : String(speakerDeviceIndex)}
+              onChange={(e) =>
+                setSpeakerDeviceIndex(e.target.value === '' ? null : Number(e.target.value))
+              }
+              aria-label="Speaker Loopback Device"
+            >
+              <option value="">Audio: Default Speakers</option>
+              {backendState.audioDevices.map((dev) => (
+                <option key={dev.index} value={dev.index}>
+                  {dev.name}
+                </option>
+              ))}
+            </select>
+          )}
           {displays.length > 1 && (
             <select
               value={selectedDisplay}
@@ -333,6 +353,7 @@ export function PrepView() {
           <div><kbd>Ctrl+Shift+L</kbd> Lock / Unlock overlay</div>
           <div><kbd>Ctrl+Shift+Space</kbd> Fast reply</div>
           <div><kbd>Ctrl+Shift+D</kbd> Code + PR reply</div>
+          <div><kbd>Ctrl+Shift+S</kbd> Screen-aware reply</div>
         </div>
       </div>
 

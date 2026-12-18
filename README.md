@@ -106,6 +106,7 @@ Outputs the NSIS installer with the Xavi application icon to `release/`.
 | `Ctrl + Shift + L` | Unlock / Lock overlay (drag or type a follow-up) |
 | `Ctrl + Shift + Space` | Generate fast reply from latest transcript |
 | `Ctrl + Shift + D` | Deep context-aware reply from latest transcript |
+| `Ctrl + Shift + S` | Screen-aware reply (captures shared screen + question) |
 
 ---
 

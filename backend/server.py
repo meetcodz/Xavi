@@ -12,7 +12,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 
 from ai_engine import MeetingAIEngine, fetch_github_pr
-from audio_capture import MicCapture, WasapiLoopbackCapture
+from audio_capture import MicCapture, WasapiLoopbackCapture, list_loopback_devices
 from stt_engine import LocalWhisperSTT, SharedWhisperHolder, is_ignorable_utterance
 
 BASE_DIR = os.path.dirname(__file__)
@@ -36,14 +36,18 @@ class CopilotHub:
         self.default_mode = "antigravity" if self.ai.has_antigravity else "fast"
         self.include_mic = False
         self.skip_filler = True
+        self.speaker_device_index: int | None = None
         self.recent_transcripts: list[str] = []
         self.full_transcript: list[str] = []
+        self.running_summary: str = ""
         self.meeting_summary: str = ""
         self.active_answer_task: asyncio.Task | None = None
 
         self._load_settings()
 
-        self.speaker_capture = WasapiLoopbackCapture(self.speaker_queue)
+        self.speaker_capture = WasapiLoopbackCapture(
+            self.speaker_queue, device_index=self.speaker_device_index
+        )
         self.mic_capture = MicCapture(self.mic_queue)
 
         self.speaker_stt = LocalWhisperSTT(
@@ -75,6 +79,7 @@ class CopilotHub:
                 self.default_mode = data["defaultMode"]
             self.include_mic = bool(data.get("includeMic", False))
             self.skip_filler = bool(data.get("skipFiller", True))
+            self.speaker_device_index = data.get("speakerDeviceIndex")
             self.context = data.get("context", "")
         except Exception:
             pass
@@ -89,6 +94,7 @@ class CopilotHub:
                         "defaultMode": self.default_mode,
                         "includeMic": self.include_mic,
                         "skipFiller": self.skip_filler,
+                        "speakerDeviceIndex": self.speaker_device_index,
                         "context": self.context,
                     },
                     f,
@@ -120,6 +126,8 @@ class CopilotHub:
             "defaultMode": self.default_mode,
             "includeMic": self.include_mic,
             "skipFiller": self.skip_filler,
+            "speakerDeviceIndex": self.speaker_device_index,
+            "audioDevices": list_loopback_devices(),
             "context": self.context,
         }
 
@@ -159,7 +167,10 @@ class CopilotHub:
         line = f"{speaker}: {final_text}"
         self.full_transcript.append(line)
         self.recent_transcripts.append(line)
-        self.recent_transcripts = self.recent_transcripts[-20:]
+        if len(self.recent_transcripts) > 20:
+            older = self.recent_transcripts[:10]
+            self.recent_transcripts = self.recent_transcripts[10:]
+            asyncio.create_task(self._compress_older(older))
 
         # Never trigger an answer to your own mic speech; only keep it as context
         if speaker != "Them":
@@ -170,22 +181,42 @@ class CopilotHub:
 
         await self.trigger_answer(final_text, mode=self.default_mode)
 
-    async def trigger_answer(self, question: str | None = None, mode: str = "fast") -> None:
+    async def _compress_older(self, older_lines: list[str]) -> None:
+        try:
+            self.running_summary = await self.ai.compress_history(older_lines, self.running_summary)
+        except Exception:
+            pass
+
+    async def trigger_answer(
+        self,
+        question: str | None = None,
+        mode: str = "fast",
+        image_base64: str | None = None,
+    ) -> None:
         target_q = (question or "").strip()
         if not target_q:
             them_lines = [t for t in self.recent_transcripts if t.startswith("Them: ")]
-            if not them_lines:
+            if them_lines:
+                target_q = them_lines[-1].replace("Them: ", "", 1)
+            elif image_base64:
+                target_q = "What is shown on the screen and how should I respond?"
+            else:
                 await self.broadcast(
                     {"type": "status_log", "message": "No transcript yet to answer.", "level": "info"}
                 )
                 return
-            target_q = them_lines[-1].replace("Them: ", "", 1)
 
         if self.active_answer_task and not self.active_answer_task.done():
             self.active_answer_task.cancel()
 
         async def _run() -> None:
-            source = "antigravity" if mode == "antigravity" else "fast"
+            source = (
+                "antigravity"
+                if mode == "antigravity"
+                else "screen"
+                if mode == "screen"
+                else "fast"
+            )
             await self.broadcast(
                 {"type": "answer_start", "question": target_q, "source": source}
             )
@@ -196,7 +227,12 @@ class CopilotHub:
                     )
                 else:
                     gen = self.ai.stream_fast_answer(
-                        target_q, self.context, self.recent_transcripts, self.tone
+                        target_q,
+                        self.context,
+                        self.recent_transcripts,
+                        self.tone,
+                        image_base64=image_base64,
+                        running_summary=self.running_summary,
                     )
                 async for how, delta in gen:
                     await self.broadcast(
@@ -272,6 +308,10 @@ async def websocket_endpoint(ws: WebSocket):
                     hub.include_mic = bool(msg["includeMic"])
                 if "skipFiller" in msg:
                     hub.skip_filler = bool(msg["skipFiller"])
+                if "speakerDeviceIndex" in msg:
+                    idx = msg["speakerDeviceIndex"]
+                    hub.speaker_device_index = int(idx) if idx is not None else None
+                    hub.speaker_capture.device_index = hub.speaker_device_index
                 hub._save_settings()
                 await hub.broadcast(hub.state_payload())
                 await hub.broadcast(
@@ -333,11 +373,16 @@ async def websocket_endpoint(ws: WebSocket):
                 )
 
             elif mtype == "trigger_answer":
-                await hub.trigger_answer(msg.get("question"), msg.get("mode", hub.default_mode))
+                await hub.trigger_answer(
+                    msg.get("question"),
+                    msg.get("mode", hub.default_mode),
+                    image_base64=msg.get("imageBase64"),
+                )
 
             elif mtype == "clear_transcript":
                 hub.recent_transcripts.clear()
                 hub.full_transcript.clear()
+                hub.running_summary = ""
                 hub.meeting_summary = ""
                 await hub.broadcast({"type": "transcript_cleared"})
 
