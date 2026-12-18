@@ -83,6 +83,7 @@ class LocalWhisperSTT:
         on_transcript: Callable[[str, str, str, bool, str], None],
         on_turn_complete: Callable[[str, str], None],
         on_status: Callable[[str, str], None],
+        on_level: Callable[[str, float], None] | None = None,
     ):
         self.audio_queue = audio_queue
         self.speaker_label = speaker_label
@@ -90,6 +91,7 @@ class LocalWhisperSTT:
         self.on_transcript = on_transcript
         self.on_turn_complete = on_turn_complete
         self.on_status = on_status
+        self.on_level = on_level
 
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -130,6 +132,7 @@ class LocalWhisperSTT:
         in_speech = False
         last_speech_time = 0.0
         last_interim_time = 0.0
+        last_level_time = 0.0
         speech_start_time = 0.0
 
         while not self._stop_event.is_set():
@@ -142,6 +145,9 @@ class LocalWhisperSTT:
 
             if chunk is not None:
                 rms = float(np.sqrt(np.mean(np.square(chunk))))
+                if self.on_level and (now - last_level_time) >= 0.2:
+                    last_level_time = now
+                    self.on_level(self.speaker_label, min(1.0, rms * 12.0))
                 if rms >= SPEECH_RMS_THRESHOLD:
                     if not in_speech:
                         in_speech = True

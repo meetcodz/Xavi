@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AnswerMode, DisplayInfo, OverlayState, TonePreset } from '../types';
+import { AnswerMode, DisplayInfo, MeetingProfile, OverlayState, TonePreset } from '../types';
 import { useCopilotSocket } from '../wsClient';
 
 export function PrepView() {
@@ -9,6 +9,7 @@ export function PrepView() {
     transcripts,
     compiledBrief,
     meetingSummary,
+    audioLevel,
     answer,
     statusLog,
     send,
@@ -19,6 +20,7 @@ export function PrepView() {
   const [prRef, setPrRef] = useState('');
   const [contextText, setContextText] = useState('');
   const [tone, setTone] = useState<TonePreset>('conversational');
+  const [profile, setProfile] = useState<MeetingProfile>('general');
   const [defaultMode, setDefaultMode] = useState<AnswerMode>('antigravity');
   const [includeMic, setIncludeMic] = useState(false);
   const [skipFiller, setSkipFiller] = useState(true);
@@ -47,6 +49,7 @@ export function PrepView() {
       setRepoPath(backendState.repoPath);
     }
     setTone(backendState.tone);
+    setProfile(backendState.profile);
     setDefaultMode(backendState.defaultMode);
     setIncludeMic(backendState.includeMic);
     setSkipFiller(backendState.skipFiller);
@@ -54,6 +57,7 @@ export function PrepView() {
   }, [
     backendState.repoPath,
     backendState.tone,
+    backendState.profile,
     backendState.defaultMode,
     backendState.includeMic,
     backendState.skipFiller,
@@ -96,6 +100,7 @@ export function PrepView() {
       type: 'set_context',
       context: contextText,
       tone,
+      profile,
       repoPath,
       defaultMode,
       includeMic,
@@ -208,6 +213,17 @@ export function PrepView() {
             <option value="fast">Engine: Fast General (&lt;1s)</option>
           </select>
           <select
+            value={profile}
+            onChange={(e) => setProfile(e.target.value as MeetingProfile)}
+            aria-label="Meeting Profile"
+          >
+            <option value="general">Meeting: General</option>
+            <option value="standup">Meeting: Standup</option>
+            <option value="pr_review">Meeting: Tech / PR Review</option>
+            <option value="client">Meeting: Client / Pitch</option>
+            <option value="interview">Meeting: Interview</option>
+          </select>
+          <select
             value={tone}
             onChange={(e) => setTone(e.target.value as TonePreset)}
             aria-label="Response Tone"
@@ -252,6 +268,27 @@ export function PrepView() {
         <div className="panel-header">
           <span className="panel-title">2. Audio, Overlay &amp; Display Controls</span>
           <div className="row">
+            {backendState.isListening && (
+              <div
+                title="Live audio signal"
+                style={{
+                  width: 54,
+                  height: 8,
+                  borderRadius: 999,
+                  background: '#1e293b',
+                  overflow: 'hidden',
+                }}
+              >
+                <div
+                  style={{
+                    width: `${Math.round(audioLevel * 100)}%`,
+                    height: '100%',
+                    background: '#22c55e',
+                    transition: 'width 120ms linear',
+                  }}
+                />
+              </div>
+            )}
             <button
               className={`btn ${backendState.isListening ? 'btn-danger' : 'btn-success'}`}
               onClick={handleToggleListening}

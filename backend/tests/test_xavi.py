@@ -12,12 +12,13 @@ if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
 from dotenv import load_dotenv
+from fastapi.testclient import TestClient
 
 load_dotenv(os.path.join(BACKEND_DIR, ".env"))
 
 from ai_engine import MeetingAIEngine, _retrieve_relevant_code
 from audio_capture import list_loopback_devices
-from server import CopilotHub
+from server import CopilotHub, app
 from stt_engine import is_ignorable_utterance
 
 
@@ -109,6 +110,47 @@ class TestLiveGeminiOutputs(unittest.TestCase):
         summary = asyncio.run(run())
         self.assertIn("Key Takeaways", summary)
         self.assertIn("Action Items", summary)
+
+    def test_concise_standup_reply_is_short(self):
+        async def run():
+            parts = []
+            async for _, delta in self.engine.stream_fast_answer(
+                "Any blockers on the release?",
+                "Auth fix is merged; waiting on QA sign-off.",
+                [],
+                "confident",
+                profile="standup",
+                concise=True,
+            ):
+                if delta:
+                    parts.append(delta)
+            return "".join(parts).strip()
+
+        reply = asyncio.run(run())
+        self.assertTrue(len(reply) > 5)
+        self.assertLessEqual(len(reply.split()), 50)
+
+
+class TestWebSocketIntegration(unittest.TestCase):
+    def test_ws_state_and_context_roundtrip(self):
+        client = TestClient(app)
+        with client.websocket_connect("/ws") as ws:
+            init = ws.receive_json()
+            self.assertEqual(init["type"], "state")
+            self.assertIn("profile", init)
+            self.assertIn("audioDevices", init)
+
+            ws.send_json({
+                "type": "set_context",
+                "context": "Testing Xavi WebSocket flow.",
+                "tone": "confident",
+                "profile": "client",
+                "repoPath": "",
+            })
+            updated = ws.receive_json()
+            self.assertEqual(updated["type"], "state")
+            self.assertEqual(updated["profile"], "client")
+            self.assertEqual(updated["tone"], "confident")
 
 
 if __name__ == "__main__":

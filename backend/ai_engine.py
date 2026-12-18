@@ -28,6 +28,14 @@ TONE_INSTRUCTIONS = {
     "collaborative": "Open, constructive, and appreciative. Acknowledge the question and invite alignment.",
 }
 
+PROFILE_INSTRUCTIONS = {
+    "general": "General meeting: balance clarity, brevity, and helpfulness.",
+    "standup": "Daily standup: keep replies ultra-brief (1-2 sentences), focused on progress, blockers, and next steps.",
+    "pr_review": "Technical / PR review: highlight design choices, tradeoffs, edge cases, and verification clearly.",
+    "client": "Client / stakeholder call: emphasize business value, timeline confidence, and clear next steps without jargon.",
+    "interview": "Interview / deep dive: structure answers with Situation/Decision/Result and concrete examples.",
+}
+
 IGNORE_DIRS = {
     ".git",
     "node_modules",
@@ -308,6 +316,8 @@ class MeetingAIEngine:
         tone: str,
         image_base64: str | None = None,
         running_summary: str = "",
+        profile: str = "general",
+        concise: bool = False,
     ) -> AsyncGenerator[tuple[str | None, str | None], None]:
         """Streams (how_to_say, what_to_say_delta) using Gemini Flash (<1-2s), optionally with screen image."""
         if not self._client:
@@ -315,15 +325,22 @@ class MeetingAIEngine:
             return
 
         tone_desc = TONE_INSTRUCTIONS.get(tone, TONE_INSTRUCTIONS["conversational"])
+        profile_desc = PROFILE_INSTRUCTIONS.get(profile, PROFILE_INSTRUCTIONS["general"])
+        length_rule = (
+            "Write in 1-2 ultra-short, punchy spoken sentences (under 30 words)."
+            if concise
+            else "Write in natural, spoken English (2-4 short sentences, easy to read aloud)."
+        )
         history = "\n".join(recent_transcript[-10:]) if recent_transcript else "(none yet)"
 
         system_prompt = (
             "You are a real-time meeting copilot whispering the exact spoken reply to the user.\n"
+            f"Meeting type: {profile_desc}\n"
             f"Tone & style: {tone_desc}\n\n"
             "STRICT RULES:\n"
             "- Ground your answer ONLY in the Meeting/PR/Code Context, screen image (if provided), and live conversation.\n"
             "- If the context doesn't cover a detail, say so naturally rather than inventing facts.\n"
-            "- Write in natural, spoken English (2-4 short sentences, easy to read aloud). No markdown headers or code blocks.\n"
+            f"- {length_rule} No markdown headers or code blocks.\n"
             "- Format your output EXACTLY like this (no angle brackets):\n"
             "HOW_TO_SAY: one short cue on delivery and tone\n"
             "WHAT_TO_SAY:\n"
@@ -396,6 +413,8 @@ class MeetingAIEngine:
         repo_path: str,
         tone: str,
         recent_transcript: list[str] | None = None,
+        profile: str = "pr_review",
+        concise: bool = False,
     ) -> AsyncGenerator[tuple[str | None, str | None], None]:
         """Fast (<2s) code-aware reply grounded in local repo files + git diff + Antigravity brief."""
         code_ctx = await asyncio.to_thread(_retrieve_relevant_code, repo_path, question)
@@ -403,7 +422,12 @@ class MeetingAIEngine:
         merged_ctx = "\n\n".join(p for p in [context, git_ctx, code_ctx] if p)
 
         async for how, delta in self.stream_fast_answer(
-            question, merged_ctx, recent_transcript or [], tone
+            question,
+            merged_ctx,
+            recent_transcript or [],
+            tone,
+            profile=profile,
+            concise=concise,
         ):
             yield (how, delta)
 

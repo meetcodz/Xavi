@@ -56,4 +56,11 @@ export type TonePreset =
   | 'technical'
   | 'collaborative';
 
+export type MeetingProfile =
+  | 'general'
+  | 'standup'
+  | 'pr_review'
+  | 'client'
+  | 'interview';
+
 export type AnswerMode = 'antigravity' | 'fast';

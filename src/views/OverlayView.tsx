@@ -220,19 +220,36 @@ export function OverlayView() {
         </div>
 
         <div className="hud-tool-group">
-          {answer.whatToSay && (
-            <button
-              className="hud-icon-btn"
-              style={{ width: 'auto', padding: '0 6px', fontSize: 11.5 }}
-              onClick={async () => {
-                await navigator.clipboard.writeText(answer.whatToSay);
-                setCopiedReply(true);
-                setTimeout(() => setCopiedReply(false), 1500);
-              }}
-              title="Copy reply"
-            >
-              {copiedReply ? 'Copied' : 'Copy'}
-            </button>
+          {answer.whatToSay && !answer.isStreaming && (
+            <>
+              <button
+                className="hud-icon-btn"
+                style={{ width: 'auto', padding: '0 6px', fontSize: 11.5 }}
+                onClick={() =>
+                  send({
+                    type: 'trigger_answer',
+                    question: answer.question,
+                    mode: backendState.defaultMode,
+                    concise: true,
+                  })
+                }
+                title="Make reply shorter (1-2 sentences)"
+              >
+                Shorter
+              </button>
+              <button
+                className="hud-icon-btn"
+                style={{ width: 'auto', padding: '0 6px', fontSize: 11.5 }}
+                onClick={async () => {
+                  await navigator.clipboard.writeText(answer.whatToSay);
+                  setCopiedReply(true);
+                  setTimeout(() => setCopiedReply(false), 1500);
+                }}
+                title="Copy reply"
+              >
+                {copiedReply ? 'Copied' : 'Copy'}
+              </button>
+            </>
           )}
           <button
             className="hud-icon-btn"

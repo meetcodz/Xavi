@@ -33,6 +33,7 @@ class CopilotHub:
         self.context = ""
         self.repo_path = ""
         self.tone = "conversational"
+        self.profile = "general"
         self.default_mode = "antigravity" if self.ai.has_antigravity else "fast"
         self.include_mic = False
         self.skip_filler = True
@@ -57,6 +58,7 @@ class CopilotHub:
             on_transcript=self._on_transcript_threadsafe,
             on_turn_complete=self._on_turn_complete_threadsafe,
             on_status=self._on_status_threadsafe,
+            on_level=self._on_level_threadsafe,
         )
         self.mic_stt = LocalWhisperSTT(
             audio_queue=self.mic_queue,
@@ -65,6 +67,7 @@ class CopilotHub:
             on_transcript=self._on_transcript_threadsafe,
             on_turn_complete=self._on_turn_complete_threadsafe,
             on_status=self._on_status_threadsafe,
+            on_level=self._on_level_threadsafe,
         )
 
     def _load_settings(self) -> None:
@@ -75,6 +78,7 @@ class CopilotHub:
                 data = json.load(f)
             self.repo_path = data.get("repoPath", "")
             self.tone = data.get("tone", "conversational")
+            self.profile = data.get("profile", "general")
             if data.get("defaultMode") in ("fast", "antigravity"):
                 self.default_mode = data["defaultMode"]
             self.include_mic = bool(data.get("includeMic", False))
@@ -91,6 +95,7 @@ class CopilotHub:
                     {
                         "repoPath": self.repo_path,
                         "tone": self.tone,
+                        "profile": self.profile,
                         "defaultMode": self.default_mode,
                         "includeMic": self.include_mic,
                         "skipFiller": self.skip_filler,
@@ -123,6 +128,7 @@ class CopilotHub:
             "hasAntigravity": self.ai.has_antigravity,
             "repoPath": self.repo_path,
             "tone": self.tone,
+            "profile": self.profile,
             "defaultMode": self.default_mode,
             "includeMic": self.include_mic,
             "skipFiller": self.skip_filler,
@@ -135,6 +141,13 @@ class CopilotHub:
         if self.loop and self.loop.is_running():
             asyncio.run_coroutine_threadsafe(
                 self.broadcast({"type": "status_log", "message": message, "level": level}),
+                self.loop,
+            )
+
+    def _on_level_threadsafe(self, speaker: str, level: float) -> None:
+        if self.loop and self.loop.is_running():
+            asyncio.run_coroutine_threadsafe(
+                self.broadcast({"type": "audio_level", "speaker": speaker, "level": round(level, 2)}),
                 self.loop,
             )
 
@@ -192,6 +205,7 @@ class CopilotHub:
         question: str | None = None,
         mode: str = "fast",
         image_base64: str | None = None,
+        concise: bool = False,
     ) -> None:
         target_q = (question or "").strip()
         if not target_q:
@@ -223,7 +237,13 @@ class CopilotHub:
             try:
                 if mode == "antigravity":
                     gen = self.ai.stream_antigravity_answer(
-                        target_q, self.context, self.repo_path, self.tone, self.recent_transcripts
+                        target_q,
+                        self.context,
+                        self.repo_path,
+                        self.tone,
+                        self.recent_transcripts,
+                        profile=self.profile,
+                        concise=concise,
                     )
                 else:
                     gen = self.ai.stream_fast_answer(
@@ -233,6 +253,8 @@ class CopilotHub:
                         self.tone,
                         image_base64=image_base64,
                         running_summary=self.running_summary,
+                        profile=self.profile,
+                        concise=concise,
                     )
                 async for how, delta in gen:
                     await self.broadcast(
@@ -301,6 +323,7 @@ async def websocket_endpoint(ws: WebSocket):
             if mtype == "set_context":
                 hub.context = msg.get("context", "")
                 hub.tone = msg.get("tone", "conversational")
+                hub.profile = msg.get("profile", "general")
                 hub.repo_path = msg.get("repoPath", "")
                 if msg.get("defaultMode") in ("fast", "antigravity"):
                     hub.default_mode = msg["defaultMode"]
@@ -377,6 +400,7 @@ async def websocket_endpoint(ws: WebSocket):
                     msg.get("question"),
                     msg.get("mode", hub.default_mode),
                     image_base64=msg.get("imageBase64"),
+                    concise=bool(msg.get("concise", False)),
                 )
 
             elif mtype == "clear_transcript":

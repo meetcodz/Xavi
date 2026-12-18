@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { AnswerMode, AnswerState, TonePreset, TranscriptLine } from './types';
+import { AnswerMode, AnswerState, MeetingProfile, TonePreset, TranscriptLine } from './types';
 
 const WS_URL = 'ws://127.0.0.1:8765/ws';
 
@@ -15,6 +15,7 @@ export interface BackendState {
   hasAntigravity: boolean;
   repoPath: string;
   tone: TonePreset;
+  profile: MeetingProfile;
   defaultMode: AnswerMode;
   includeMic: boolean;
   skipFiller: boolean;
@@ -32,6 +33,7 @@ export function useCopilotSocket() {
     hasAntigravity: false,
     repoPath: '',
     tone: 'conversational',
+    profile: 'general',
     defaultMode: 'antigravity',
     includeMic: false,
     skipFiller: true,
@@ -48,6 +50,7 @@ export function useCopilotSocket() {
   });
   const [compiledBrief, setCompiledBrief] = useState<string>('');
   const [meetingSummary, setMeetingSummary] = useState<string>('');
+  const [audioLevel, setAudioLevel] = useState<number>(0);
   const [statusLog, setStatusLog] = useState<string>('');
 
   useEffect(() => {
@@ -86,6 +89,7 @@ export function useCopilotSocket() {
                 hasAntigravity: Boolean(msg.hasAntigravity),
                 repoPath: msg.repoPath || '',
                 tone: msg.tone || 'conversational',
+                profile: msg.profile || 'general',
                 defaultMode: msg.defaultMode === 'fast' ? 'fast' : 'antigravity',
                 includeMic: Boolean(msg.includeMic),
                 skipFiller: msg.skipFiller !== undefined ? Boolean(msg.skipFiller) : true,
@@ -160,6 +164,9 @@ export function useCopilotSocket() {
             case 'status_log':
               setStatusLog(msg.message || '');
               break;
+            case 'audio_level':
+              setAudioLevel(typeof msg.level === 'number' ? msg.level : 0);
+              break;
           }
         } catch {
           // ignore malformed messages
@@ -188,6 +195,7 @@ export function useCopilotSocket() {
     answer,
     compiledBrief,
     meetingSummary,
+    audioLevel,
     statusLog,
     send,
   };
