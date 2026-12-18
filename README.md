@@ -38,12 +38,16 @@
 - **Multi-Monitor & Persistent Preferences**  
   Choose which display hosts the overlay, switch between conversational, direct, technical, or collaborative tones, and keep your setup saved across sessions.
 
+- **Automated Meeting Notes & Post-Meeting Summaries**  
+  Generate structured Markdown notes—**Key Takeaways**, **Decisions Made**, **Action Items**, and **Open Questions**—from the full call transcript with one-click Copy or `.md` export.
+
 ---
 
 ## Roadmap
 
-- [ ] **Automated Meeting Note-Taking** — Live structured notes capturing key decisions, action items, and owners as the call unfolds.
-- [ ] **Important Post-Meeting Summaries** — Instant, shareable wrap-up briefs highlighting key takeaways, open questions, and next steps.
+- [x] **Automated Meeting Note-Taking** — Structured notes capturing key decisions, action items, and open questions from the call.
+- [x] **Important Post-Meeting Summaries** — Instant, shareable Markdown wrap-up summaries with one-click Copy & `.md` export.
+- [ ] **Calendar & Auto-Join Briefs** — Automatically load meeting context when a scheduled call begins.
 
 ---
 

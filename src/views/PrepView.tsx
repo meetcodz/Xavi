@@ -6,11 +6,14 @@ export function PrepView() {
   const {
     connected,
     backendState,
+    transcripts,
     compiledBrief,
+    meetingSummary,
     answer,
     statusLog,
     send,
   } = useCopilotSocket();
+  const [copiedSummary, setCopiedSummary] = useState(false);
 
   const [repoPath, setRepoPath] = useState('');
   const [prRef, setPrRef] = useState('');
@@ -114,6 +117,24 @@ export function PrepView() {
       question: testQuestion.trim(),
       mode,
     });
+  };
+
+  const handleCopySummary = async () => {
+    if (!meetingSummary) return;
+    await navigator.clipboard.writeText(meetingSummary);
+    setCopiedSummary(true);
+    setTimeout(() => setCopiedSummary(false), 1800);
+  };
+
+  const handleExportMarkdown = () => {
+    if (!meetingSummary) return;
+    const blob = new Blob([meetingSummary], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `xavi-meeting-notes-${new Date().toISOString().slice(0, 10)}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   return (
@@ -357,6 +378,69 @@ export function PrepView() {
             <div>{answer.whatToSay || 'Waiting for first token...'}</div>
           </div>
         )}
+      </div>
+
+      <div className="panel">
+        <div className="panel-header">
+          <span className="panel-title">4. Meeting Notes &amp; Post-Meeting Summary</span>
+          <div className="row">
+            <button
+              className="btn btn-primary"
+              onClick={() => send({ type: 'generate_summary' })}
+              disabled={!connected}
+            >
+              Generate Notes &amp; Summary
+            </button>
+            <button
+              className="btn"
+              onClick={handleCopySummary}
+              disabled={!meetingSummary}
+            >
+              {copiedSummary ? 'Copied' : 'Copy'}
+            </button>
+            <button
+              className="btn"
+              onClick={handleExportMarkdown}
+              disabled={!meetingSummary}
+            >
+              Export .md
+            </button>
+          </div>
+        </div>
+
+        {transcripts.length > 0 && (
+          <div
+            style={{
+              maxHeight: 110,
+              overflowY: 'auto',
+              fontSize: 12,
+              color: '#94a3b8',
+              background: '#0b1120',
+              border: '1px solid #1e293b',
+              borderRadius: 8,
+              padding: '8px 10px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
+            }}
+          >
+            {transcripts.map((t) => (
+              <div key={t.id}>
+                <strong style={{ color: t.speaker === 'You' ? '#60a5fa' : '#cbd5e1' }}>
+                  {t.speaker || 'Them'}:
+                </strong>{' '}
+                {t.text}
+              </div>
+            ))}
+          </div>
+        )}
+
+        <textarea
+          readOnly
+          placeholder="Click 'Generate Notes & Summary' during or after a call to produce structured Key Takeaways, Decisions, Action Items, and Open Questions."
+          value={meetingSummary}
+          style={{ minHeight: 140 }}
+        />
       </div>
     </div>
   );

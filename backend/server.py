@@ -37,6 +37,8 @@ class CopilotHub:
         self.include_mic = False
         self.skip_filler = True
         self.recent_transcripts: list[str] = []
+        self.full_transcript: list[str] = []
+        self.meeting_summary: str = ""
         self.active_answer_task: asyncio.Task | None = None
 
         self._load_settings()
@@ -154,7 +156,9 @@ class CopilotHub:
             )
 
     async def _handle_turn_complete(self, speaker: str, final_text: str) -> None:
-        self.recent_transcripts.append(f"{speaker}: {final_text}")
+        line = f"{speaker}: {final_text}"
+        self.full_transcript.append(line)
+        self.recent_transcripts.append(line)
         self.recent_transcripts = self.recent_transcripts[-20:]
 
         # Never trigger an answer to your own mic speech; only keep it as context
@@ -333,7 +337,27 @@ async def websocket_endpoint(ws: WebSocket):
 
             elif mtype == "clear_transcript":
                 hub.recent_transcripts.clear()
+                hub.full_transcript.clear()
+                hub.meeting_summary = ""
                 await hub.broadcast({"type": "transcript_cleared"})
+
+            elif mtype == "generate_summary":
+                await hub.broadcast(
+                    {"type": "status_log", "message": "Generating meeting notes & summary...", "level": "info"}
+                )
+                try:
+                    summary = await hub.ai.generate_meeting_summary(
+                        hub.full_transcript, hub.context
+                    )
+                    hub.meeting_summary = summary
+                    await hub.broadcast({"type": "summary_ready", "summary": summary})
+                    await hub.broadcast(
+                        {"type": "status_log", "message": "Meeting summary ready.", "level": "info"}
+                    )
+                except Exception as exc:
+                    await hub.broadcast(
+                        {"type": "status_log", "message": f"Summary failed: {exc}", "level": "error"}
+                    )
 
     except WebSocketDisconnect:
         hub.clients.discard(ws)

@@ -389,3 +389,45 @@ class MeetingAIEngine:
             question, merged_ctx, recent_transcript or [], tone
         ):
             yield (how, delta)
+
+    async def generate_meeting_summary(
+        self,
+        transcript_lines: list[str],
+        context: str = "",
+    ) -> str:
+        """Generates structured meeting notes & post-meeting summary in Markdown."""
+        if not transcript_lines:
+            return "No meeting transcript recorded yet. Start listening during a call to generate notes."
+        if not self._client:
+            return "Missing GEMINI_API_KEY in backend/.env."
+
+        joined = "\n".join(transcript_lines)
+        if len(joined) > 24000:
+            joined = joined[-24000:]
+
+        prompt = (
+            "You are Xavi, an executive AI meeting assistant. Create clean, structured meeting notes "
+            "from the transcript below.\n\n"
+            "Format in crisp Markdown with these exact sections:\n"
+            "## Key Takeaways\n"
+            "- (3-5 concise bullets)\n\n"
+            "## Decisions Made\n"
+            "- (bulleted decisions, or 'None recorded' if none)\n\n"
+            "## Action Items\n"
+            "- [ ] Owner / Topic — Next step\n\n"
+            "## Open Questions\n"
+            "- (unresolved items or follow-ups)\n\n"
+        )
+        if context.strip():
+            prompt += f"Pre-meeting context:\n{context.strip()[:4000]}\n\n"
+        prompt += f"Meeting transcript:\n{joined}\n"
+
+        res = await self._client.aio.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                temperature=0.2,
+                thinking_config=types.ThinkingConfig(thinking_budget=0),
+            ),
+        )
+        return (res.text or "").strip()

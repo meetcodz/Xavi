@@ -38,6 +38,7 @@ export function useCopilotSocket() {
     source: 'fast',
   });
   const [compiledBrief, setCompiledBrief] = useState<string>('');
+  const [meetingSummary, setMeetingSummary] = useState<string>('');
   const [statusLog, setStatusLog] = useState<string>('');
 
   useEffect(() => {
@@ -104,6 +105,7 @@ export function useCopilotSocket() {
               break;
             case 'transcript_cleared':
               setTranscripts([]);
+              setMeetingSummary('');
               setAnswer({
                 question: '',
                 howToSay: '',
@@ -111,6 +113,9 @@ export function useCopilotSocket() {
                 isStreaming: false,
                 source: 'fast',
               });
+              break;
+            case 'summary_ready':
+              setMeetingSummary(msg.summary || '');
               break;
             case 'answer_start':
               setAnswer({
@@ -165,6 +170,7 @@ export function useCopilotSocket() {
     transcripts,
     answer,
     compiledBrief,
+    meetingSummary,
     statusLog,
     send,
   };
