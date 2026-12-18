@@ -25,6 +25,7 @@ export function PrepView() {
   const [includeMic, setIncludeMic] = useState(false);
   const [skipFiller, setSkipFiller] = useState(true);
   const [speakerDeviceIndex, setSpeakerDeviceIndex] = useState<number | null>(null);
+  const [micDeviceIndex, setMicDeviceIndex] = useState<number | null>(null);
   const [testQuestion, setTestQuestion] = useState('');
   const [displays, setDisplays] = useState<DisplayInfo[]>([]);
   const [selectedDisplay, setSelectedDisplay] = useState<number>(0);
@@ -54,6 +55,7 @@ export function PrepView() {
     setIncludeMic(backendState.includeMic);
     setSkipFiller(backendState.skipFiller);
     setSpeakerDeviceIndex(backendState.speakerDeviceIndex);
+    setMicDeviceIndex(backendState.micDeviceIndex);
   }, [
     backendState.repoPath,
     backendState.tone,
@@ -62,6 +64,7 @@ export function PrepView() {
     backendState.includeMic,
     backendState.skipFiller,
     backendState.speakerDeviceIndex,
+    backendState.micDeviceIndex,
     repoPath,
   ]);
 
@@ -106,6 +109,7 @@ export function PrepView() {
       includeMic,
       skipFiller,
       speakerDeviceIndex,
+      micDeviceIndex,
     });
   };
 
@@ -333,6 +337,22 @@ export function PrepView() {
             >
               <option value="">Audio: Default Speakers</option>
               {backendState.audioDevices.map((dev) => (
+                <option key={dev.index} value={dev.index}>
+                  {dev.name}
+                </option>
+              ))}
+            </select>
+          )}
+          {includeMic && backendState.micDevices.length > 0 && (
+            <select
+              value={micDeviceIndex === null ? '' : String(micDeviceIndex)}
+              onChange={(e) =>
+                setMicDeviceIndex(e.target.value === '' ? null : Number(e.target.value))
+              }
+              aria-label="Microphone Device"
+            >
+              <option value="">Mic: Default Input</option>
+              {backendState.micDevices.map((dev) => (
                 <option key={dev.index} value={dev.index}>
                   {dev.name}
                 </option>

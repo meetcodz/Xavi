@@ -43,6 +43,29 @@ def list_loopback_devices() -> list[dict]:
     return devices
 
 
+def list_mic_devices() -> list[dict]:
+    """Lists available Windows WASAPI microphone input devices."""
+    if pyaudio is None:
+        return []
+    p = pyaudio.PyAudio()
+    devices: list[dict] = []
+    try:
+        wasapi_idx = p.get_host_api_info_by_type(pyaudio.paWASAPI)["index"]
+        for i in range(p.get_device_count()):
+            dev = p.get_device_info_by_index(i)
+            if (
+                int(dev.get("hostApi", -1)) == wasapi_idx
+                and int(dev.get("maxInputChannels", 0)) > 0
+                and not dev.get("isLoopbackDevice", False)
+            ):
+                devices.append({"index": int(dev["index"]), "name": str(dev["name"])})
+    except Exception:
+        pass
+    finally:
+        p.terminate()
+    return devices
+
+
 class _BaseAudioCapture:
     def __init__(
         self,
@@ -133,7 +156,7 @@ class WasapiLoopbackCapture(_BaseAudioCapture):
 
 
 class MicCapture(_BaseAudioCapture):
-    """Captures default Windows microphone input (your own voice)."""
+    """Captures Windows microphone input (your own voice)."""
 
-    def __init__(self, audio_queue: "queue.Queue[np.ndarray]"):
-        super().__init__(audio_queue, loopback=False)
+    def __init__(self, audio_queue: "queue.Queue[np.ndarray]", device_index: int | None = None):
+        super().__init__(audio_queue, loopback=False, device_index=device_index)

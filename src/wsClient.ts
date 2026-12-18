@@ -20,7 +20,9 @@ export interface BackendState {
   includeMic: boolean;
   skipFiller: boolean;
   speakerDeviceIndex: number | null;
+  micDeviceIndex: number | null;
   audioDevices: AudioDevice[];
+  micDevices: AudioDevice[];
 }
 
 export function useCopilotSocket() {
@@ -38,7 +40,9 @@ export function useCopilotSocket() {
     includeMic: false,
     skipFiller: true,
     speakerDeviceIndex: null,
+    micDeviceIndex: null,
     audioDevices: [],
+    micDevices: [],
   });
   const [transcripts, setTranscripts] = useState<TranscriptLine[]>([]);
   const [answer, setAnswer] = useState<AnswerState>({
@@ -95,7 +99,10 @@ export function useCopilotSocket() {
                 skipFiller: msg.skipFiller !== undefined ? Boolean(msg.skipFiller) : true,
                 speakerDeviceIndex:
                   msg.speakerDeviceIndex !== undefined ? msg.speakerDeviceIndex : null,
+                micDeviceIndex:
+                  msg.micDeviceIndex !== undefined ? msg.micDeviceIndex : null,
                 audioDevices: Array.isArray(msg.audioDevices) ? msg.audioDevices : [],
+                micDevices: Array.isArray(msg.micDevices) ? msg.micDevices : [],
               });
               if (typeof msg.context === 'string') {
                 setCompiledBrief(msg.context);

@@ -12,7 +12,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 
 from ai_engine import MeetingAIEngine, fetch_github_pr
-from audio_capture import MicCapture, WasapiLoopbackCapture, list_loopback_devices
+from audio_capture import MicCapture, WasapiLoopbackCapture, list_loopback_devices, list_mic_devices
 from stt_engine import LocalWhisperSTT, SharedWhisperHolder, is_ignorable_utterance
 
 BASE_DIR = os.path.dirname(__file__)
@@ -38,6 +38,7 @@ class CopilotHub:
         self.include_mic = False
         self.skip_filler = True
         self.speaker_device_index: int | None = None
+        self.mic_device_index: int | None = None
         self.recent_transcripts: list[str] = []
         self.full_transcript: list[str] = []
         self.running_summary: str = ""
@@ -49,7 +50,7 @@ class CopilotHub:
         self.speaker_capture = WasapiLoopbackCapture(
             self.speaker_queue, device_index=self.speaker_device_index
         )
-        self.mic_capture = MicCapture(self.mic_queue)
+        self.mic_capture = MicCapture(self.mic_queue, device_index=self.mic_device_index)
 
         self.speaker_stt = LocalWhisperSTT(
             audio_queue=self.speaker_queue,
@@ -91,6 +92,7 @@ class CopilotHub:
             self.include_mic = bool(data.get("includeMic", False))
             self.skip_filler = bool(data.get("skipFiller", True))
             self.speaker_device_index = data.get("speakerDeviceIndex")
+            self.mic_device_index = data.get("micDeviceIndex")
             self.context = data.get("context", "")
         except Exception:
             pass
@@ -107,6 +109,7 @@ class CopilotHub:
                         "includeMic": self.include_mic,
                         "skipFiller": self.skip_filler,
                         "speakerDeviceIndex": self.speaker_device_index,
+                        "micDeviceIndex": self.mic_device_index,
                         "context": self.context,
                     },
                     f,
@@ -140,7 +143,9 @@ class CopilotHub:
             "includeMic": self.include_mic,
             "skipFiller": self.skip_filler,
             "speakerDeviceIndex": self.speaker_device_index,
+            "micDeviceIndex": self.mic_device_index,
             "audioDevices": list_loopback_devices(),
+            "micDevices": list_mic_devices(),
             "context": self.context,
         }
 
@@ -342,6 +347,10 @@ async def websocket_endpoint(ws: WebSocket):
                     idx = msg["speakerDeviceIndex"]
                     hub.speaker_device_index = int(idx) if idx is not None else None
                     hub.speaker_capture.device_index = hub.speaker_device_index
+                if "micDeviceIndex" in msg:
+                    midx = msg["micDeviceIndex"]
+                    hub.mic_device_index = int(midx) if midx is not None else None
+                    hub.mic_capture.device_index = hub.mic_device_index
                 hub._save_settings()
                 hub._sync_stt_prompt()
                 await hub.broadcast(hub.state_payload())

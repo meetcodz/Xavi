@@ -1,4 +1,4 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, dialog, screen, Menu, desktopCapturer } from 'electron';
+import { app, BrowserWindow, globalShortcut, ipcMain, dialog, screen, Menu, Tray, nativeImage, desktopCapturer } from 'electron';
 import path from 'path';
 import { spawn, execSync, execFile, ChildProcess } from 'child_process';
 import fs from 'fs';
@@ -47,7 +47,9 @@ $noBorder = [int]([uint32]"0xFFFFFFFE")
 
 let prepWindow: BrowserWindow | null = null;
 let overlayWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
 let pythonProc: ChildProcess | null = null;
+let isQuitting = false;
 let isClickThrough = true;
 let isContentProtected = true;
 
@@ -100,14 +102,71 @@ function startPythonSidecar() {
   pythonProc.on('exit', (code) => {
     console.log(`[Sidecar] exited with code ${code}`);
     pythonProc = null;
+    if (!isQuitting && code !== 0) {
+      setTimeout(() => {
+        if (!isQuitting && !pythonProc) {
+          startPythonSidecar();
+        }
+      }, 1500);
+    }
   });
 }
 
-function getIconPath(): string {
+function getIconPath(ext: 'ico' | 'png' = 'ico'): string {
   const base = isDev ? process.cwd() : process.resourcesPath;
-  const ico = path.join(base, 'assets', 'xavi-icon.ico');
-  if (fs.existsSync(ico)) return ico;
-  return path.join(process.cwd(), 'assets', 'xavi-icon.ico');
+  const candidate = path.join(base, 'assets', `xavi-icon.${ext}`);
+  if (fs.existsSync(candidate)) return candidate;
+  return path.join(process.cwd(), 'assets', `xavi-icon.${ext}`);
+}
+
+function createTray() {
+  if (tray) return;
+  const icon = nativeImage.createFromPath(getIconPath('png')).resize({ width: 16, height: 16 });
+  tray = new Tray(icon);
+  tray.setToolTip('Xavi — AI Meeting Assistant');
+  const contextMenu = Menu.buildFromTemplate([
+    {
+      label: 'Open Xavi Prep & Controls',
+      click: () => {
+        if (prepWindow && !prepWindow.isDestroyed()) {
+          if (prepWindow.isMinimized()) prepWindow.restore();
+          prepWindow.show();
+          prepWindow.focus();
+        }
+      },
+    },
+    {
+      label: 'Show / Hide Overlay (Ctrl+Shift+H)',
+      click: () => {
+        if (!overlayWindow) return;
+        if (overlayWindow.isVisible()) overlayWindow.hide();
+        else overlayWindow.showInactive();
+      },
+    },
+    {
+      label: 'Toggle Lock / Move (Ctrl+Shift+L)',
+      click: () => {
+        if (!overlayWindow) return;
+        isClickThrough = !isClickThrough;
+        overlayWindow.setIgnoreMouseEvents(isClickThrough);
+        stripWin32NonClientFrame(overlayWindow);
+        broadcastState();
+      },
+    },
+    { type: 'separator' },
+    {
+      label: 'Quit Xavi',
+      click: () => app.quit(),
+    },
+  ]);
+  tray.setContextMenu(contextMenu);
+  tray.on('double-click', () => {
+    if (prepWindow && !prepWindow.isDestroyed()) {
+      if (prepWindow.isMinimized()) prepWindow.restore();
+      prepWindow.show();
+      prepWindow.focus();
+    }
+  });
 }
 
 function createPrepWindow() {
@@ -239,6 +298,7 @@ app.whenReady().then(() => {
   startPythonSidecar();
   createPrepWindow();
   createOverlayWindow();
+  createTray();
   registerShortcuts();
 
   ipcMain.handle('overlay:get-state', () => ({
@@ -331,6 +391,7 @@ app.whenReady().then(() => {
 });
 
 app.on('will-quit', () => {
+  isQuitting = true;
   globalShortcut.unregisterAll();
   if (pythonProc && pythonProc.pid) {
     if (process.platform === 'win32') {

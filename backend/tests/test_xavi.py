@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 load_dotenv(os.path.join(BACKEND_DIR, ".env"))
 
 from ai_engine import MeetingAIEngine, _retrieve_relevant_code
-from audio_capture import list_loopback_devices
+from audio_capture import list_loopback_devices, list_mic_devices
 from server import CopilotHub, app
 from stt_engine import is_ignorable_utterance
 
@@ -41,12 +41,12 @@ class TestXaviFiltersAndSearch(unittest.TestCase):
         self.assertNotIn("### File: node_modules", out)
         self.assertNotIn("### File: .venv", out)
 
-    def test_list_loopback_devices_shape(self):
-        devices = list_loopback_devices()
-        self.assertIsInstance(devices, list)
-        for d in devices:
-            self.assertIn("index", d)
-            self.assertIn("name", d)
+    def test_list_audio_devices_shape(self):
+        for devices in (list_loopback_devices(), list_mic_devices()):
+            self.assertIsInstance(devices, list)
+            for d in devices:
+                self.assertIn("index", d)
+                self.assertIn("name", d)
 
 
 class TestCopilotHubTurns(unittest.TestCase):
