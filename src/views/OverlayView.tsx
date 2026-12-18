@@ -48,6 +48,18 @@ export function OverlayView() {
     <div className={`hud-shell ${overlayState.isClickThrough ? '' : 'unlocked'}`}>
       {/* Top Bar */}
       <div className="hud-topbar">
+        <img
+          src="./xavi-icon.png"
+          alt="Xavi"
+          width={18}
+          height={18}
+          style={{
+            borderRadius: 5,
+            background: 'rgba(255, 255, 255, 0.88)',
+            padding: 2,
+            objectFit: 'contain',
+          }}
+        />
         {overlayState.isClickThrough ? (
           <div className="hud-prompt-text">
             {latestTranscript

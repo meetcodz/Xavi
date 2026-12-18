@@ -1,48 +1,110 @@
-# Xavi — Real-Time AI Meeting Assistant
+<p align="center">
+  <img src="assets/xavi-banner.png" alt="Xavi — Real-Time AI Meeting Assistant" width="100%" />
+</p>
 
-**Xavi** is a lightweight, invisible-to-screen-share AI meeting assistant for Windows. It listens to your live calls, transcribes the conversation in real time, and surfaces natural, human-tone talking points grounded in your pre-meeting context—so you always know *what to say* and *how to say it*.
+<h1 align="center">Xavi</h1>
+
+<p align="center">
+  <strong>Real-time AI meeting assistant with an invisible glass overlay, continuous local transcription, and context-aware talking points.</strong>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square" alt="Windows" />
+  <img src="https://img.shields.io/badge/Electron-React%20%2B%20TypeScript-47848F?style=flat-square" alt="Electron" />
+  <img src="https://img.shields.io/badge/STT-Local%20Whisper%20(Unlimited)-22C55E?style=flat-square" alt="Local Whisper" />
+  <img src="https://img.shields.io/badge/AI-Gemini%20Flash%20Streaming-3B82F6?style=flat-square" alt="Gemini" />
+</p>
+
+---
+
+## Overview
+
+**Xavi** sits quietly on top of your live video calls (Zoom, Google Meet, Microsoft Teams) as a translucent, click-through HUD that is **hidden from screen sharing**. It continuously transcribes the conversation locally on your machine and, the moment the other person finishes a question, streams back **what to say** and **how to say it**—grounded in the meeting brief, notes, or technical context you loaded beforehand.
+
+---
 
 ## Key Features
 
-- **Invisible Glass Overlay**: Translucent, always-on-top HUD hidden from screen sharing (`WDA_EXCLUDEFROMCAPTURE`) and click-through locked so it never interrupts your call.
-- **Continuous Live Transcription**: Captures meeting audio via Windows WASAPI loopback + optional microphone (`You` vs `Them`) using local `faster-whisper` with zero API limits.
-- **Human-Tone, Context-Aware Replies**: Load your meeting brief, talking points, docs, or codebase/PR context beforehand—Xavi delivers concise, natural spoken responses the moment the other person finishes speaking.
-- **Smart Small-Talk Filtering**: Ignores filler and acknowledgments (*"yeah"*, *"got it"*, *"makes sense"*) so suggestions only appear when a real question or topic comes up.
-- **Multi-Monitor & Custom Tone**: Pick your display, switch between conversational, direct, technical, or collaborative tones, and save your preferences locally.
+- **Invisible-to-Screen-Share Glass Overlay**  
+  Uses Windows `WDA_EXCLUDEFROMCAPTURE` and DWM non-client frame stripping so the floating HUD stays borderless and completely invisible to screen capture, recordings, and remote participants.
+- **Click-Through & Focus-Safe**  
+  Mouse events pass straight through to your meeting window when locked, with instant global hotkeys to hide, unlock, or trigger a response.
+- **Unlimited Local Speech-to-Text (`faster-whisper`)**  
+  Captures remote meeting audio via Windows WASAPI loopback (plus optional dual-channel mic capture for `You:` vs `Them:` context) with zero per-minute transcription fees.
+- **Human-Tone, Context-Grounded Replies**  
+  Load your meeting agenda, talking points, documents, or codebase/PR context before the call. Xavi streams concise, natural spoken phrasing—plus a 1-line delivery cue—rather than robotic walls of text.
+- **Smart Small-Talk Filtering**  
+  Automatically skips brief acknowledgments and filler (*"yeah"*, *"got it"*, *"makes sense"*) so replies only surface on real questions or substantive topics.
+- **Multi-Monitor & Persistent Preferences**  
+  Choose which display hosts the overlay, switch between conversational, direct, technical, or collaborative tones, and keep your setup saved across sessions.
+
+---
 
 ## Roadmap
 
-- **Automated Meeting Note-Taking**: Real-time structured notes capturing decisions, action items, and owners as the call progresses.
-- **Important Post-Meeting Summaries**: Instant, shareable wrap-up summaries highlighting key takeaways, open questions, and next steps.
+- [ ] **Automated Meeting Note-Taking** — Live structured notes capturing key decisions, action items, and owners as the call unfolds.
+- [ ] **Important Post-Meeting Summaries** — Instant, shareable wrap-up briefs highlighting key takeaways, open questions, and next steps.
 
-## Setup
+---
 
-1. Install Node.js and Python 3.12+.
-2. Install frontend & Electron dependencies:
+## Quick Start
+
+### Prerequisites
+- **Windows 10 / 11**
+- **Node.js** 18+
+- **Python** 3.12+
+- A **Google AI Studio API key** (`GEMINI_API_KEY`)
+
+### Installation
+
+1. **Clone the repository**
+   ```powershell
+   git clone https://github.com/meetcodz/Xavi.git
+   cd Xavi
+   ```
+
+2. **Install frontend & Electron dependencies**
    ```powershell
    npm install
    ```
-3. Set up the Python sidecar:
+
+3. **Set up the Python audio & AI sidecar**
    ```powershell
    python -m venv backend\.venv
    backend\.venv\Scripts\pip install -r backend\requirements.txt
    ```
-4. Copy `backend/.env.example` to `backend/.env` and add your Google AI Studio API key:
+
+4. **Configure your API key**
+   Copy `backend/.env.example` to `backend/.env` and add your key:
    ```env
-   GEMINI_API_KEY=your_ai_studio_key_here
+   GEMINI_API_KEY=your_ai_studio_api_key_here
+   WHISPER_MODEL=base.en
    ```
-5. Run Xavi:
+
+5. **Run Xavi**
    ```powershell
    npm run dev
    ```
-   Or build a Windows installer (`.exe`):
-   ```powershell
-   npm run pack:win
-   ```
+
+### Build Windows Installer (`.exe`)
+```powershell
+npm run pack:win
+```
+Outputs the NSIS installer with the Xavi application icon to `release/`.
+
+---
 
 ## Global Hotkeys
 
-- `Ctrl+Shift+H` — Hide / Show overlay
-- `Ctrl+Shift+L` — Unlock / Lock overlay (type follow-ups or drag)
-- `Ctrl+Shift+Space` — Generate fast reply from latest transcript
-- `Ctrl+Shift+D` — Deep context-aware reply from latest transcript
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl + Shift + H` | Hide / Show overlay |
+| `Ctrl + Shift + L` | Unlock / Lock overlay (drag or type a follow-up) |
+| `Ctrl + Shift + Space` | Generate fast reply from latest transcript |
+| `Ctrl + Shift + D` | Deep context-aware reply from latest transcript |
+
+---
+
+<p align="center">
+  <img src="assets/xavi-logo.png" alt="Xavi" width="180" />
+</p>

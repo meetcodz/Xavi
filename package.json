@@ -19,6 +19,7 @@
     "files": [
       "dist/**/*",
       "dist-electron/**/*",
+      "assets/**/*",
       "package.json"
     ],
     "extraResources": [
@@ -32,7 +33,13 @@
       }
     ],
     "win": {
-      "target": "nsis"
+      "target": "nsis",
+      "icon": "assets/xavi-icon.ico"
+    },
+    "nsis": {
+      "installerIcon": "assets/xavi-icon.ico",
+      "uninstallerIcon": "assets/xavi-icon.ico",
+      "shortcutName": "Xavi"
     }
   },
   "dependencies": {

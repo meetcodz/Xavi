@@ -119,11 +119,25 @@ export function PrepView() {
   return (
     <div className="prep-root">
       <div className="prep-header">
-        <div className="prep-title">
-          <h1>Xavi</h1>
-          <p>
-            Real-time meeting copilot grounded in your PR, codebase, and live conversation.
-          </p>
+        <div className="prep-title" style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <img
+            src="./xavi-icon.png"
+            alt="Xavi logo"
+            width={38}
+            height={38}
+            style={{
+              borderRadius: 10,
+              background: 'rgba(255, 255, 255, 0.92)',
+              padding: 4,
+              objectFit: 'contain',
+            }}
+          />
+          <div>
+            <h1>Xavi</h1>
+            <p>
+              Real-time AI meeting assistant with an invisible glass overlay and context-aware talking points.
+            </p>
+          </div>
         </div>
         <div className="row">
           <span className={`status-pill ${connected ? 'connected' : ''}`}>

@@ -103,13 +103,21 @@ function startPythonSidecar() {
   });
 }
 
+function getIconPath(): string {
+  const base = isDev ? process.cwd() : process.resourcesPath;
+  const ico = path.join(base, 'assets', 'xavi-icon.ico');
+  if (fs.existsSync(ico)) return ico;
+  return path.join(process.cwd(), 'assets', 'xavi-icon.ico');
+}
+
 function createPrepWindow() {
   prepWindow = new BrowserWindow({
     width: 860,
     height: 800,
     minWidth: 660,
     minHeight: 560,
-    title: 'Xavi — Prep & Controls',
+    title: 'Xavi — AI Meeting Assistant',
+    icon: getIconPath(),
     backgroundColor: '#090d16',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -218,6 +226,9 @@ function registerShortcuts() {
 }
 
 app.whenReady().then(() => {
+  if (process.platform === 'win32') {
+    app.setAppUserModelId('com.xavi.meetingcopilot');
+  }
   Menu.setApplicationMenu(null);
   startPythonSidecar();
   createPrepWindow();
