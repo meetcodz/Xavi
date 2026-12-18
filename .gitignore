@@ -1,0 +1,19 @@
+# Dependencies & environments
+node_modules/
+backend/.venv/
+backend/__pycache__/
+*.pyc
+
+# Secrets & local user state
+backend/.env
+backend/xavi_settings.json
+
+# Build outputs
+dist/
+dist-electron/
+release/
+
+# Local archives / OS files
+*.zip
+.DS_Store
+Thumbs.db

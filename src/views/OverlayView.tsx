@@ -1,0 +1,206 @@
+import { useEffect, useState } from 'react';
+import { OverlayState } from '../types';
+import { useCopilotSocket } from '../wsClient';
+
+export function OverlayView() {
+  const { connected, backendState, transcripts, answer, send } = useCopilotSocket();
+  const [overlayState, setOverlayState] = useState<OverlayState>({
+    isClickThrough: true,
+    isContentProtected: true,
+  });
+  const [followUp, setFollowUp] = useState('');
+
+  useEffect(() => {
+    window.copilotAPI?.getOverlayState().then(setOverlayState);
+    const unsubState = window.copilotAPI?.onOverlayState(setOverlayState);
+    const unsubTrigger = window.copilotAPI?.onTriggerAnswer(() => {
+      send({ type: 'trigger_answer', mode: 'fast' });
+    });
+    const unsubDeep = window.copilotAPI?.onDeepAsk(() => {
+      send({ type: 'trigger_answer', mode: 'antigravity' });
+    });
+    return () => {
+      unsubState?.();
+      unsubTrigger?.();
+      unsubDeep?.();
+    };
+  }, [send]);
+
+  const latest = transcripts.length > 0 ? transcripts[transcripts.length - 1] : null;
+  const latestTranscript = latest
+    ? `${latest.speaker ? `${latest.speaker}: ` : ''}${latest.text}`
+    : '';
+
+  const handleFollowUpSubmit = () => {
+    if (!followUp.trim()) {
+      send({ type: 'trigger_answer', mode: backendState.defaultMode });
+      return;
+    }
+    send({
+      type: 'trigger_answer',
+      question: followUp.trim(),
+      mode: backendState.defaultMode,
+    });
+    setFollowUp('');
+  };
+
+  return (
+    <div className={`hud-shell ${overlayState.isClickThrough ? '' : 'unlocked'}`}>
+      {/* Top Bar */}
+      <div className="hud-topbar">
+        {overlayState.isClickThrough ? (
+          <div className="hud-prompt-text">
+            {latestTranscript
+              ? `"${latestTranscript}"`
+              : 'Ask Xavi a follow-up about the meeting'}
+          </div>
+        ) : (
+          <input
+            className="hud-prompt-input"
+            placeholder="Ask Xavi a follow-up about the meeting..."
+            value={followUp}
+            onChange={(e) => setFollowUp(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleFollowUpSubmit();
+            }}
+          />
+        )}
+        <button
+          className="hud-return-key"
+          title="Answer now (Ctrl+Shift+Space)"
+          aria-label="Answer now"
+          onClick={handleFollowUpSubmit}
+        >
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            <polyline points="9 10 4 15 9 20" />
+            <path d="M20 4v7a4 4 0 0 1-4 4H4" />
+          </svg>
+        </button>
+      </div>
+
+      {/* Main Transparent Answer Body */}
+      <div className="hud-body">
+        <div className="hud-pill-row">
+          <div className="hud-live-ticker">
+            {!connected
+              ? 'Connecting to sidecar...'
+              : backendState.isListening
+              ? latestTranscript || 'Listening to meeting audio...'
+              : 'Idle — start listening in Prep'}
+          </div>
+          <div className="hud-question-pill">
+            {answer.isStreaming
+              ? answer.source === 'antigravity'
+                ? 'Xavi · PR thinking...'
+                : 'Thinking...'
+              : answer.source === 'antigravity' && answer.whatToSay
+              ? 'Xavi · PR'
+              : 'What should I say?'}
+          </div>
+        </div>
+
+        {answer.howToSay && (
+          <div className="hud-how-cue">{answer.howToSay}</div>
+        )}
+
+        <div className="hud-answer-text">
+          {answer.whatToSay ||
+            'When the other person finishes speaking, your natural response grounded in your PR & context will appear here.'}
+        </div>
+      </div>
+
+      {/* Bottom Cluely-style Micro Toolbar */}
+      <div className="hud-toolbar">
+        <div className="hud-tool-group">
+          <span
+            className={`hud-icon-btn ${overlayState.isContentProtected ? 'active' : ''}`}
+            title={
+              overlayState.isContentProtected
+                ? 'Hidden from screen share'
+                : 'Visible in screen share'
+            }
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+            </svg>
+          </span>
+          <span
+            className={`hud-icon-btn ${!overlayState.isClickThrough ? 'active' : ''}`}
+            title={overlayState.isClickThrough ? 'Locked (Ctrl+Shift+L)' : 'Unlocked (Drag)'}
+          >
+            {overlayState.isClickThrough ? (
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+              </svg>
+            ) : (
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                <path d="M7 11V7a5 5 0 0 1 9.9-1" />
+              </svg>
+            )}
+          </span>
+        </div>
+
+        <div className="hud-tool-group">
+          <button
+            className="hud-icon-btn"
+            title="Open Xavi Prep & Controls"
+            aria-label="Open Prep & Controls"
+            onClick={() => window.copilotAPI?.focusPrepWindow()}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="3" width="7" height="7" />
+              <rect x="14" y="3" width="7" height="7" />
+              <rect x="14" y="14" width="7" height="7" />
+              <rect x="3" y="14" width="7" height="7" />
+            </svg>
+          </button>
+          <button
+            className="hud-icon-btn"
+            title="Hide Overlay (Ctrl+Shift+H)"
+            aria-label="Hide Overlay"
+            onClick={() => window.copilotAPI?.toggleOverlayVisibility()}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+          </button>
+          <span className="hud-divider" />
+          <span
+            className={`hud-icon-btn ${backendState.isListening ? 'listening waveform-active' : ''}`}
+            title={backendState.isListening ? 'Listening to meeting audio' : 'Audio idle'}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+              <line x1="4" y1="10" x2="4" y2="14" />
+              <line x1="8" y1="6" x2="8" y2="18" />
+              <line x1="12" y1="3" x2="12" y2="21" />
+              <line x1="16" y1="6" x2="16" y2="18" />
+              <line x1="20" y1="10" x2="20" y2="14" />
+            </svg>
+          </span>
+        </div>
+
+        <div className="hud-tool-group">
+          <button
+            className="hud-icon-btn"
+            style={{ width: 'auto', padding: '0 6px', fontSize: 11.5 }}
+            onClick={() => send({ type: 'clear_transcript' })}
+            title="Clear transcript"
+          >
+            New Chat
+          </button>
+          <span className="hud-keycap" title="Fast Reply (Ctrl+Shift+Space)">
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+            </svg>
+          </span>
+          <span className="hud-keycap" title="Code + PR Reply (Ctrl+Shift+D)">
+            D
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}

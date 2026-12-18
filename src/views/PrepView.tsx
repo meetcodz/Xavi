@@ -1,0 +1,349 @@
+import { useEffect, useState } from 'react';
+import { AnswerMode, DisplayInfo, OverlayState, TonePreset } from '../types';
+import { useCopilotSocket } from '../wsClient';
+
+export function PrepView() {
+  const {
+    connected,
+    backendState,
+    compiledBrief,
+    answer,
+    statusLog,
+    send,
+  } = useCopilotSocket();
+
+  const [repoPath, setRepoPath] = useState('');
+  const [prRef, setPrRef] = useState('');
+  const [contextText, setContextText] = useState('');
+  const [tone, setTone] = useState<TonePreset>('conversational');
+  const [defaultMode, setDefaultMode] = useState<AnswerMode>('antigravity');
+  const [includeMic, setIncludeMic] = useState(false);
+  const [skipFiller, setSkipFiller] = useState(true);
+  const [testQuestion, setTestQuestion] = useState('');
+  const [displays, setDisplays] = useState<DisplayInfo[]>([]);
+  const [selectedDisplay, setSelectedDisplay] = useState<number>(0);
+  const [overlayState, setOverlayState] = useState<OverlayState>({
+    isClickThrough: true,
+    isContentProtected: true,
+    isVisible: true,
+  });
+
+  useEffect(() => {
+    window.copilotAPI?.getOverlayState().then(setOverlayState);
+    window.copilotAPI?.getDisplays().then((list) => {
+      setDisplays(list || []);
+      const primary = list?.find((d) => d.isPrimary) || list?.[0];
+      if (primary) setSelectedDisplay(primary.id);
+    });
+    return window.copilotAPI?.onOverlayState(setOverlayState);
+  }, []);
+
+  useEffect(() => {
+    if (backendState.repoPath && !repoPath) {
+      setRepoPath(backendState.repoPath);
+    }
+    setTone(backendState.tone);
+    setDefaultMode(backendState.defaultMode);
+    setIncludeMic(backendState.includeMic);
+    setSkipFiller(backendState.skipFiller);
+  }, [
+    backendState.repoPath,
+    backendState.tone,
+    backendState.defaultMode,
+    backendState.includeMic,
+    backendState.skipFiller,
+    repoPath,
+  ]);
+
+  useEffect(() => {
+    if (compiledBrief) {
+      setContextText(compiledBrief);
+    }
+  }, [compiledBrief]);
+
+  const handlePickRepo = async () => {
+    const dir = await window.copilotAPI?.selectDirectory();
+    if (dir) {
+      setRepoPath(dir);
+    }
+  };
+
+  const handleCompileBrief = () => {
+    send({
+      type: 'compile_pr_brief',
+      repoPath,
+      extraNotes: contextText,
+    });
+  };
+
+  const handleImportPR = () => {
+    if (!prRef.trim()) return;
+    send({
+      type: 'import_github_pr',
+      prRef: prRef.trim(),
+      repoPath,
+    });
+  };
+
+  const handleSaveContext = () => {
+    send({
+      type: 'set_context',
+      context: contextText,
+      tone,
+      repoPath,
+      defaultMode,
+      includeMic,
+      skipFiller,
+    });
+  };
+
+  const handleToggleListening = () => {
+    if (backendState.isListening) {
+      send({ type: 'stop_listening' });
+    } else {
+      handleSaveContext();
+      send({ type: 'start_listening' });
+    }
+  };
+
+  const handleTestQuestion = (mode: AnswerMode) => {
+    if (!testQuestion.trim()) return;
+    handleSaveContext();
+    send({
+      type: 'trigger_answer',
+      question: testQuestion.trim(),
+      mode,
+    });
+  };
+
+  return (
+    <div className="prep-root">
+      <div className="prep-header">
+        <div className="prep-title">
+          <h1>Xavi</h1>
+          <p>
+            Real-time meeting copilot grounded in your PR, codebase, and live conversation.
+          </p>
+        </div>
+        <div className="row">
+          <span className={`status-pill ${connected ? 'connected' : ''}`}>
+            {connected ? 'Sidecar Online' : 'Sidecar Offline'}
+          </span>
+          <span className={`status-pill ${backendState.hasAntigravity ? 'antigravity' : ''}`}>
+            {backendState.hasAntigravity ? 'PR Code Engine Ready' : 'Missing GEMINI_API_KEY'}
+          </span>
+        </div>
+      </div>
+
+      <div className="panel">
+        <div className="panel-header">
+          <span className="panel-title">1. PR &amp; Codebase Context</span>
+          <div className="row">
+            <button className="btn" onClick={handlePickRepo}>
+              Browse Repo
+            </button>
+            <button
+              className="btn btn-primary"
+              onClick={handleCompileBrief}
+              disabled={!connected}
+            >
+              Compile PR Brief
+            </button>
+          </div>
+        </div>
+
+        <div className="row">
+          <input
+            type="text"
+            style={{ flex: 1, minWidth: 220 }}
+            placeholder="Local Git repo / PR workspace path"
+            value={repoPath}
+            onChange={(e) => setRepoPath(e.target.value)}
+          />
+          <select
+            value={defaultMode}
+            onChange={(e) => setDefaultMode(e.target.value as AnswerMode)}
+            aria-label="Default AI Engine"
+          >
+            <option value="antigravity">Engine: Code + PR Aware</option>
+            <option value="fast">Engine: Fast General (&lt;1s)</option>
+          </select>
+          <select
+            value={tone}
+            onChange={(e) => setTone(e.target.value as TonePreset)}
+            aria-label="Response Tone"
+          >
+            <option value="conversational">Tone: Natural</option>
+            <option value="confident">Tone: Direct</option>
+            <option value="technical">Tone: Technical</option>
+            <option value="collaborative">Tone: Collaborative</option>
+          </select>
+        </div>
+
+        <div className="row">
+          <input
+            type="text"
+            style={{ flex: 1 }}
+            placeholder="Optional: GitHub PR # or URL (imports title, body & review comments via gh CLI)"
+            value={prRef}
+            onChange={(e) => setPrRef(e.target.value)}
+          />
+          <button className="btn" onClick={handleImportPR} disabled={!connected || !prRef.trim()}>
+            Import GitHub PR
+          </button>
+        </div>
+
+        <textarea
+          placeholder="Paste your PR description, decisions, or notes — or click 'Compile PR Brief' above to auto-summarize your active repo."
+          value={contextText}
+          onChange={(e) => setContextText(e.target.value)}
+        />
+
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <span style={{ fontSize: 12, color: '#94a3b8' }}>
+            {statusLog || 'Ready.'}
+          </span>
+          <button className="btn" onClick={handleSaveContext} disabled={!connected}>
+            Save Context &amp; Settings
+          </button>
+        </div>
+      </div>
+
+      <div className="panel">
+        <div className="panel-header">
+          <span className="panel-title">2. Audio, Overlay &amp; Display Controls</span>
+          <div className="row">
+            <button
+              className={`btn ${backendState.isListening ? 'btn-danger' : 'btn-success'}`}
+              onClick={handleToggleListening}
+              disabled={!connected}
+            >
+              {backendState.isListening ? 'Stop Listening' : 'Start Listening'}
+            </button>
+            <button
+              className="btn"
+              onClick={() => send({ type: 'clear_transcript' })}
+              disabled={!connected}
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+
+        <div className="row" style={{ gap: 16 }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={skipFiller}
+              onChange={(e) => setSkipFiller(e.target.checked)}
+            />
+            Skip small-talk (&quot;yeah&quot;, &quot;got it&quot;)
+          </label>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={includeMic}
+              onChange={(e) => setIncludeMic(e.target.checked)}
+            />
+            Include my mic (so Xavi knows what I said)
+          </label>
+          {displays.length > 1 && (
+            <select
+              value={selectedDisplay}
+              onChange={(e) => {
+                const id = Number(e.target.value);
+                setSelectedDisplay(id);
+                window.copilotAPI?.setDisplay(id);
+              }}
+              aria-label="Overlay Monitor"
+            >
+              {displays.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.label} ({d.width}x{d.height}){d.isPrimary ? ' - Primary' : ''}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+
+        <div className="row">
+          <button
+            className="btn"
+            onClick={() =>
+              window.copilotAPI?.setClickThrough(!overlayState.isClickThrough)
+            }
+          >
+            {overlayState.isClickThrough ? 'Unlock Overlay (Move/Type)' : 'Lock Overlay (Click-Through)'}
+          </button>
+          <button
+            className="btn"
+            onClick={() =>
+              window.copilotAPI?.setContentProtection(!overlayState.isContentProtected)
+            }
+          >
+            {overlayState.isContentProtected
+              ? 'Screen Share: Hidden'
+              : 'Screen Share: Visible'}
+          </button>
+          <button
+            className="btn"
+            onClick={() => window.copilotAPI?.toggleOverlayVisibility()}
+          >
+            Show / Hide Overlay
+          </button>
+        </div>
+
+        <div className="shortcuts-grid">
+          <div><kbd>Ctrl+Shift+H</kbd> Hide / Show overlay</div>
+          <div><kbd>Ctrl+Shift+L</kbd> Lock / Unlock overlay</div>
+          <div><kbd>Ctrl+Shift+Space</kbd> Fast reply</div>
+          <div><kbd>Ctrl+Shift+D</kbd> Code + PR reply</div>
+        </div>
+      </div>
+
+      <div className="panel">
+        <div className="panel-header">
+          <span className="panel-title">3. Test Xavi</span>
+        </div>
+        <div className="row">
+          <input
+            type="text"
+            style={{ flex: 1 }}
+            placeholder="Simulate a question about your PR or codebase..."
+            value={testQuestion}
+            onChange={(e) => setTestQuestion(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleTestQuestion(defaultMode);
+            }}
+          />
+          <button
+            className="btn btn-primary"
+            onClick={() => handleTestQuestion('antigravity')}
+            disabled={!connected}
+          >
+            Ask Xavi (PR)
+          </button>
+          <button
+            className="btn"
+            onClick={() => handleTestQuestion('fast')}
+            disabled={!connected}
+          >
+            Fast Reply
+          </button>
+        </div>
+
+        {(answer.whatToSay || answer.isStreaming) && (
+          <div className="preview-box">
+            <div style={{ fontSize: 11, color: '#93c5fd', fontWeight: 600 }}>
+              {answer.isStreaming
+                ? `Streaming (${answer.source})...`
+                : `Output (${answer.source})`}
+              {answer.howToSay ? ` — ${answer.howToSay}` : ''}
+            </div>
+            <div>{answer.whatToSay || 'Waiting for first token...'}</div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

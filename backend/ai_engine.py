@@ -1,0 +1,391 @@
+"""AI Engine: Fast Code-Aware Gemini Flash Streaming + Antigravity SDK Bridge."""
+
+import asyncio
+import os
+import re
+import subprocess
+from typing import AsyncGenerator
+
+try:
+    from google import genai
+    from google.genai import types
+except ImportError:
+    genai = None
+    types = None
+
+try:
+    from google.antigravity import Agent, LocalAgentConfig
+except ImportError:
+    Agent = None
+    LocalAgentConfig = None
+
+
+TONE_INSTRUCTIONS = {
+    "conversational": "Warm, natural spoken English. Sound like a thoughtful teammate talking live, not reading an essay.",
+    "confident": "Crisp, direct, and decisive. Lead with the answer in the first sentence, then back it up briefly.",
+    "technical": "Precise and engineering-focused. Name exact components, tradeoffs, and edge cases clearly.",
+    "collaborative": "Open, constructive, and appreciative. Acknowledge the question and invite alignment.",
+}
+
+IGNORE_DIRS = {
+    ".git",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "dist",
+    "dist-electron",
+    "build",
+    ".next",
+    ".cache",
+}
+
+CODE_EXTS = {
+    ".ts", ".tsx", ".js", ".jsx", ".py", ".go", ".rs", ".java", ".kt",
+    ".cs", ".cpp", ".c", ".h", ".rb", ".php", ".sql", ".md", ".json", ".yaml", ".yml",
+}
+
+
+def _detect_base_branch(repo_path: str) -> str | None:
+    """Finds the base branch (origin/main, main, origin/master, master) for PR diffs."""
+    for candidate in ("origin/main", "main", "origin/master", "master"):
+        try:
+            res = subprocess.run(
+                ["git", "rev-parse", "--verify", candidate],
+                cwd=repo_path,
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            if res.returncode == 0:
+                return candidate
+        except Exception:
+            continue
+    return None
+
+
+def _collect_git_context(repo_path: str) -> str:
+    """Collects branch, recent commits, PR diff (committed + uncommitted) from a local git repo."""
+    if not repo_path or not os.path.isdir(repo_path):
+        return ""
+
+    sections: list[str] = []
+    cmds: list[tuple[str, list[str]]] = [
+        ("Branch", ["git", "rev-parse", "--abbrev-ref", "HEAD"]),
+        ("Recent Commits", ["git", "log", "-n", "8", "--oneline"]),
+        ("Status", ["git", "status", "--short"]),
+        ("Uncommitted Diff", ["git", "diff", "HEAD"]),
+    ]
+
+    base = _detect_base_branch(repo_path)
+    if base:
+        cmds.append((f"PR Diff vs {base} (Stat)", ["git", "diff", "--stat", f"{base}...HEAD"]))
+        cmds.append((f"PR Diff vs {base}", ["git", "diff", f"{base}...HEAD"]))
+
+    for label, cmd in cmds:
+        try:
+            res = subprocess.run(
+                cmd,
+                cwd=repo_path,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                encoding="utf-8",
+                errors="replace",
+            )
+            out = res.stdout.strip()
+            if out:
+                if "Diff" in label and len(out) > 10000:
+                    out = out[:10000] + "\n... [diff truncated]"
+                sections.append(f"### {label}\n{out}")
+        except Exception:
+            continue
+
+    return "\n\n".join(sections)
+
+
+def _retrieve_relevant_code(repo_path: str, query: str, max_chars: int = 9000) -> str:
+    """Fast (<50ms) local code search skipping node_modules/.venv for low-latency answers."""
+    if not repo_path or not os.path.isdir(repo_path):
+        return ""
+
+    tokens = [
+        t for t in re.split(r"[^a-zA-Z0-9_]+", query.lower())
+        if len(t) >= 3
+    ]
+    scored_files: list[tuple[int, str, str]] = []
+
+    for root, dirs, files in os.walk(repo_path):
+        dirs[:] = [d for d in dirs if d not in IGNORE_DIRS and not d.startswith(".")]
+        for fname in files:
+            _, ext = os.path.splitext(fname)
+            if ext.lower() not in CODE_EXTS:
+                continue
+            fpath = os.path.join(root, fname)
+            rel = os.path.relpath(fpath, repo_path)
+            try:
+                if os.path.getsize(fpath) > 120_000:
+                    continue
+                with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
+                    content = f.read()
+            except Exception:
+                continue
+
+            rel_lower = rel.lower()
+            content_lower = content.lower()
+            score = 0
+            for tok in tokens:
+                if tok in rel_lower:
+                    score += 8
+                score += min(content_lower.count(tok), 6)
+
+            if score > 0 or not tokens:
+                scored_files.append((score, rel, content))
+
+    scored_files.sort(key=lambda x: x[0], reverse=True)
+    out_parts: list[str] = []
+    total = 0
+    for score, rel, content in scored_files[:4]:
+        snippet = content[:3000]
+        block = f"### File: {rel}\n{snippet}"
+        if total + len(block) > max_chars:
+            break
+        out_parts.append(block)
+        total += len(block)
+
+    return "\n\n".join(out_parts)
+
+
+def fetch_github_pr(pr_ref: str, repo_path: str = "") -> str:
+    """Fetches PR title, body, and review comments via GitHub CLI (`gh pr view`)."""
+    ref = pr_ref.strip()
+    if not ref:
+        raise ValueError("Enter a GitHub PR URL or PR number.")
+    cwd = repo_path if (repo_path and os.path.isdir(repo_path)) else None
+    cmd = [
+        "gh", "pr", "view", ref,
+        "--json", "number,title,body,baseRefName,headRefName,comments,reviews",
+    ]
+    try:
+        res = subprocess.run(
+            cmd,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=12,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError("GitHub CLI (`gh`) is not installed or not in PATH.") from exc
+
+    if res.returncode != 0:
+        err = res.stderr.strip() or "Failed to fetch PR with gh CLI."
+        raise RuntimeError(err)
+
+    import json
+    data = json.loads(res.stdout)
+    parts = [
+        f"PR #{data.get('number')}: {data.get('title', '')}",
+        f"Branch: {data.get('headRefName', '')} -> {data.get('baseRefName', '')}",
+    ]
+    if data.get("body"):
+        parts.append(f"Description:\n{data['body'][:4000]}")
+    comments = data.get("comments") or []
+    if comments:
+        c_lines = [
+            f"- {c.get('author', {}).get('login', 'reviewer')}: {c.get('body', '').strip()[:300]}"
+            for c in comments[-8:] if c.get("body")
+        ]
+        if c_lines:
+            parts.append("Comments:\n" + "\n".join(c_lines))
+    reviews = data.get("reviews") or []
+    if reviews:
+        r_lines = [
+            f"- {r.get('author', {}).get('login', 'reviewer')} ({r.get('state', '')}): {r.get('body', '').strip()[:300]}"
+            for r in reviews[-6:] if r.get("body")
+        ]
+        if r_lines:
+            parts.append("Reviews:\n" + "\n".join(r_lines))
+    return "\n\n".join(parts)
+
+
+class MeetingAIEngine:
+    def __init__(self) -> None:
+        self.api_key = os.getenv("GEMINI_API_KEY", "").strip()
+        self._client = genai.Client(api_key=self.api_key) if (genai and self.api_key) else None
+        self._ag_agent: "Agent | None" = None
+        self._ag_workspace: str = ""
+
+    @property
+    def has_key(self) -> bool:
+        return bool(self.api_key)
+
+    @property
+    def has_antigravity(self) -> bool:
+        return Agent is not None and LocalAgentConfig is not None and bool(self.api_key)
+
+    async def close(self) -> None:
+        if self._ag_agent is not None:
+            try:
+                await self._ag_agent.__aexit__(None, None, None)
+            except Exception:
+                pass
+            self._ag_agent = None
+            self._ag_workspace = ""
+
+    async def _get_warm_agent(self, repo_path: str) -> "Agent":
+        if Agent is None or LocalAgentConfig is None:
+            raise RuntimeError("google-antigravity SDK is not installed.")
+        if not self.api_key:
+            raise RuntimeError("GEMINI_API_KEY is missing in backend/.env.")
+
+        target_ws = (
+            os.path.abspath(repo_path.strip())
+            if (repo_path and os.path.isdir(repo_path.strip()))
+            else ""
+        )
+        if self._ag_agent is not None and self._ag_workspace == target_ws:
+            return self._ag_agent
+
+        await self.close()
+
+        config = LocalAgentConfig(
+            system_instructions=(
+                "You are a concise meeting copilot. Reply in 2-4 crisp spoken sentences."
+            ),
+            model="gemini-2.5-flash",
+            api_key=self.api_key,
+        )
+        agent = Agent(config)
+        await agent.__aenter__()
+        self._ag_agent = agent
+        self._ag_workspace = target_ws
+        return agent
+
+    async def compile_pr_brief(self, repo_path: str, extra_notes: str = "") -> tuple[str, str]:
+        """Builds a structured meeting brief from the repo/PR in ~2-3s without blocking."""
+        git_ctx = await asyncio.to_thread(_collect_git_context, repo_path)
+        code_ctx = await asyncio.to_thread(
+            _retrieve_relevant_code, repo_path, extra_notes or "main server app", 8000
+        )
+
+        prompt = (
+            "Prepare a concise live meeting brief for a developer discussing their active PR/codebase:\n"
+            "1. What changed & why (2-3 bullets)\n"
+            "2. Key design decisions & tradeoffs\n"
+            "3. Risks, edge cases, or testing done\n"
+            "4. Likely reviewer questions & short talking points\n\n"
+        )
+        if extra_notes.strip():
+            prompt += f"Developer's own notes:\n{extra_notes.strip()}\n\n"
+        if git_ctx:
+            prompt += f"Git context:\n{git_ctx}\n\n"
+        if code_ctx:
+            prompt += f"Key files:\n{code_ctx}\n"
+        elif not extra_notes.strip() and not git_ctx:
+            return ("Select a local repo folder or paste your PR notes first.", "none")
+
+        if not self._client:
+            return (git_ctx or code_ctx or extra_notes, "git-only (missing GEMINI_API_KEY)")
+
+        res = await self._client.aio.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                thinking_config=types.ThinkingConfig(thinking_budget=0),
+            ),
+        )
+        return ((res.text or "").strip(), "antigravity-pr-index")
+
+    async def stream_fast_answer(
+        self,
+        question: str,
+        context: str,
+        recent_transcript: list[str],
+        tone: str,
+    ) -> AsyncGenerator[tuple[str | None, str | None], None]:
+        """Streams (how_to_say, what_to_say_delta) using Gemini Flash (<1-2s)."""
+        if not self._client:
+            yield ("Set GEMINI_API_KEY in backend/.env", "Missing GEMINI_API_KEY.")
+            return
+
+        tone_desc = TONE_INSTRUCTIONS.get(tone, TONE_INSTRUCTIONS["conversational"])
+        history = "\n".join(recent_transcript[-8:]) if recent_transcript else "(none yet)"
+
+        system_prompt = (
+            "You are a real-time meeting copilot whispering the exact spoken reply to the user.\n"
+            f"Tone & style: {tone_desc}\n\n"
+            "STRICT RULES:\n"
+            "- Ground your answer ONLY in the Meeting/PR/Code Context below and the live conversation.\n"
+            "- If the context doesn't cover a detail, say so naturally rather than inventing facts.\n"
+            "- Write in natural, spoken English (2-4 short sentences, easy to read aloud). No markdown headers or code blocks.\n"
+            "- Format your output EXACTLY like this (no angle brackets):\n"
+            "HOW_TO_SAY: one short cue on delivery and tone\n"
+            "WHAT_TO_SAY:\n"
+            "<the exact natural spoken words to say>\n\n"
+            f"=== MEETING / PR / CODE CONTEXT ===\n{context or '(No pre-meeting context provided)'}\n"
+        )
+
+        user_prompt = (
+            f"Recent conversation:\n{history}\n\n"
+            f"Latest statement/question from the other person:\n\"{question}\"\n\n"
+            "Give the user what to say right now."
+        )
+
+        stream = await self._client.aio.models.generate_content_stream(
+            model="gemini-2.5-flash",
+            contents=user_prompt,
+            config=types.GenerateContentConfig(
+                system_instruction=system_prompt,
+                temperature=0.3,
+                thinking_config=types.ThinkingConfig(thinking_budget=0),
+            ),
+        )
+
+        buffer = ""
+        sent_how = False
+        in_what = False
+
+        async for chunk in stream:
+            text = chunk.text or ""
+            if not text:
+                continue
+
+            if in_what:
+                yield (None, text)
+                continue
+
+            buffer += text
+            if "WHAT_TO_SAY:" in buffer:
+                before, after = buffer.split("WHAT_TO_SAY:", 1)
+                if not sent_how:
+                    how = before.replace("HOW_TO_SAY:", "").strip()
+                    yield (how, None)
+                    sent_how = True
+                in_what = True
+                cleaned_after = after.lstrip("\r\n ")
+                if cleaned_after:
+                    yield (None, cleaned_after)
+                buffer = ""
+
+        if not in_what and buffer:
+            yield ("Speak naturally and concisely.", buffer.strip())
+
+    async def stream_antigravity_answer(
+        self,
+        question: str,
+        context: str,
+        repo_path: str,
+        tone: str,
+        recent_transcript: list[str] | None = None,
+    ) -> AsyncGenerator[tuple[str | None, str | None], None]:
+        """Fast (<2s) code-aware reply grounded in local repo files + git diff + Antigravity brief."""
+        code_ctx = await asyncio.to_thread(_retrieve_relevant_code, repo_path, question)
+        git_ctx = await asyncio.to_thread(_collect_git_context, repo_path)
+        merged_ctx = "\n\n".join(p for p in [context, git_ctx, code_ctx] if p)
+
+        async for how, delta in self.stream_fast_answer(
+            question, merged_ctx, recent_transcript or [], tone
+        ):
+            yield (how, delta)

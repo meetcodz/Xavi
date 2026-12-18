@@ -1,0 +1,343 @@
+"""Xavi FastAPI + WebSocket sidecar bridging WASAPI/Mic/Whisper/Gemini/Antigravity."""
+
+import asyncio
+import json
+import os
+import queue
+from contextlib import asynccontextmanager
+from typing import Set
+
+import uvicorn
+from dotenv import load_dotenv
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+
+from ai_engine import MeetingAIEngine, fetch_github_pr
+from audio_capture import MicCapture, WasapiLoopbackCapture
+from stt_engine import LocalWhisperSTT, SharedWhisperHolder, is_ignorable_utterance
+
+BASE_DIR = os.path.dirname(__file__)
+SETTINGS_PATH = os.path.join(BASE_DIR, "xavi_settings.json")
+load_dotenv(os.path.join(BASE_DIR, ".env"))
+
+
+class CopilotHub:
+    def __init__(self) -> None:
+        self.clients: Set[WebSocket] = set()
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.speaker_queue: queue.Queue = queue.Queue()
+        self.mic_queue: queue.Queue = queue.Queue()
+        self.model_holder = SharedWhisperHolder()
+        self.ai = MeetingAIEngine()
+
+        self.is_listening = False
+        self.context = ""
+        self.repo_path = ""
+        self.tone = "conversational"
+        self.default_mode = "antigravity" if self.ai.has_antigravity else "fast"
+        self.include_mic = False
+        self.skip_filler = True
+        self.recent_transcripts: list[str] = []
+        self.active_answer_task: asyncio.Task | None = None
+
+        self._load_settings()
+
+        self.speaker_capture = WasapiLoopbackCapture(self.speaker_queue)
+        self.mic_capture = MicCapture(self.mic_queue)
+
+        self.speaker_stt = LocalWhisperSTT(
+            audio_queue=self.speaker_queue,
+            speaker_label="Them",
+            model_holder=self.model_holder,
+            on_transcript=self._on_transcript_threadsafe,
+            on_turn_complete=self._on_turn_complete_threadsafe,
+            on_status=self._on_status_threadsafe,
+        )
+        self.mic_stt = LocalWhisperSTT(
+            audio_queue=self.mic_queue,
+            speaker_label="You",
+            model_holder=self.model_holder,
+            on_transcript=self._on_transcript_threadsafe,
+            on_turn_complete=self._on_turn_complete_threadsafe,
+            on_status=self._on_status_threadsafe,
+        )
+
+    def _load_settings(self) -> None:
+        if not os.path.isfile(SETTINGS_PATH):
+            return
+        try:
+            with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            self.repo_path = data.get("repoPath", "")
+            self.tone = data.get("tone", "conversational")
+            if data.get("defaultMode") in ("fast", "antigravity"):
+                self.default_mode = data["defaultMode"]
+            self.include_mic = bool(data.get("includeMic", False))
+            self.skip_filler = bool(data.get("skipFiller", True))
+            self.context = data.get("context", "")
+        except Exception:
+            pass
+
+    def _save_settings(self) -> None:
+        try:
+            with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "repoPath": self.repo_path,
+                        "tone": self.tone,
+                        "defaultMode": self.default_mode,
+                        "includeMic": self.include_mic,
+                        "skipFiller": self.skip_filler,
+                        "context": self.context,
+                    },
+                    f,
+                    indent=2,
+                )
+        except Exception:
+            pass
+
+    async def broadcast(self, payload: dict) -> None:
+        dead: list[WebSocket] = []
+        data = json.dumps(payload)
+        for ws in list(self.clients):
+            try:
+                await ws.send_text(data)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.clients.discard(ws)
+
+    def state_payload(self) -> dict:
+        return {
+            "type": "state",
+            "isListening": self.is_listening,
+            "sttMode": f"local-whisper ({os.getenv('WHISPER_MODEL', 'base.en')})",
+            "hasGeminiKey": self.ai.has_key,
+            "hasAntigravity": self.ai.has_antigravity,
+            "repoPath": self.repo_path,
+            "tone": self.tone,
+            "defaultMode": self.default_mode,
+            "includeMic": self.include_mic,
+            "skipFiller": self.skip_filler,
+            "context": self.context,
+        }
+
+    def _on_status_threadsafe(self, message: str, level: str) -> None:
+        if self.loop and self.loop.is_running():
+            asyncio.run_coroutine_threadsafe(
+                self.broadcast({"type": "status_log", "message": message, "level": level}),
+                self.loop,
+            )
+
+    def _on_transcript_threadsafe(
+        self, uid: str, speaker: str, text: str, is_final: bool, ts: str
+    ) -> None:
+        if self.loop and self.loop.is_running():
+            asyncio.run_coroutine_threadsafe(
+                self.broadcast(
+                    {
+                        "type": "transcript",
+                        "id": uid,
+                        "speaker": speaker,
+                        "text": text,
+                        "isFinal": is_final,
+                        "timestamp": ts,
+                    }
+                ),
+                self.loop,
+            )
+
+    def _on_turn_complete_threadsafe(self, speaker: str, final_text: str) -> None:
+        if self.loop and self.loop.is_running():
+            asyncio.run_coroutine_threadsafe(
+                self._handle_turn_complete(speaker, final_text),
+                self.loop,
+            )
+
+    async def _handle_turn_complete(self, speaker: str, final_text: str) -> None:
+        self.recent_transcripts.append(f"{speaker}: {final_text}")
+        self.recent_transcripts = self.recent_transcripts[-20:]
+
+        # Never trigger an answer to your own mic speech; only keep it as context
+        if speaker != "Them":
+            return
+
+        if self.skip_filler and is_ignorable_utterance(final_text):
+            return
+
+        await self.trigger_answer(final_text, mode=self.default_mode)
+
+    async def trigger_answer(self, question: str | None = None, mode: str = "fast") -> None:
+        target_q = (question or "").strip()
+        if not target_q:
+            them_lines = [t for t in self.recent_transcripts if t.startswith("Them: ")]
+            if not them_lines:
+                await self.broadcast(
+                    {"type": "status_log", "message": "No transcript yet to answer.", "level": "info"}
+                )
+                return
+            target_q = them_lines[-1].replace("Them: ", "", 1)
+
+        if self.active_answer_task and not self.active_answer_task.done():
+            self.active_answer_task.cancel()
+
+        async def _run() -> None:
+            source = "antigravity" if mode == "antigravity" else "fast"
+            await self.broadcast(
+                {"type": "answer_start", "question": target_q, "source": source}
+            )
+            try:
+                if mode == "antigravity":
+                    gen = self.ai.stream_antigravity_answer(
+                        target_q, self.context, self.repo_path, self.tone, self.recent_transcripts
+                    )
+                else:
+                    gen = self.ai.stream_fast_answer(
+                        target_q, self.context, self.recent_transcripts, self.tone
+                    )
+                async for how, delta in gen:
+                    await self.broadcast(
+                        {
+                            "type": "answer_delta",
+                            "howToSay": how,
+                            "whatToSayDelta": delta,
+                        }
+                    )
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:
+                await self.broadcast(
+                    {"type": "answer_delta", "whatToSayDelta": f"\n[Error: {exc}]"}
+                )
+            finally:
+                await self.broadcast({"type": "answer_done"})
+
+        self.active_answer_task = asyncio.create_task(_run())
+
+    def start_listening(self) -> None:
+        if self.is_listening:
+            return
+        self.speaker_capture.start()
+        self.speaker_stt.start()
+        if self.include_mic:
+            self.mic_capture.start()
+            self.mic_stt.start()
+        self.is_listening = True
+
+    def stop_listening(self) -> None:
+        if not self.is_listening:
+            return
+        self.speaker_capture.stop()
+        self.speaker_stt.stop()
+        self.mic_capture.stop()
+        self.mic_stt.stop()
+        self.is_listening = False
+
+
+hub = CopilotHub()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    hub.loop = asyncio.get_running_loop()
+    yield
+    hub.stop_listening()
+    await hub.ai.close()
+
+
+app = FastAPI(lifespan=lifespan)
+
+
+@app.websocket("/ws")
+async def websocket_endpoint(ws: WebSocket):
+    await ws.accept()
+    hub.clients.add(ws)
+    await ws.send_text(json.dumps(hub.state_payload()))
+    try:
+        while True:
+            raw = await ws.receive_text()
+            msg = json.loads(raw)
+            mtype = msg.get("type")
+
+            if mtype == "set_context":
+                hub.context = msg.get("context", "")
+                hub.tone = msg.get("tone", "conversational")
+                hub.repo_path = msg.get("repoPath", "")
+                if msg.get("defaultMode") in ("fast", "antigravity"):
+                    hub.default_mode = msg["defaultMode"]
+                if "includeMic" in msg:
+                    hub.include_mic = bool(msg["includeMic"])
+                if "skipFiller" in msg:
+                    hub.skip_filler = bool(msg["skipFiller"])
+                hub._save_settings()
+                await hub.broadcast(hub.state_payload())
+                await hub.broadcast(
+                    {"type": "status_log", "message": "Settings & context saved.", "level": "info"}
+                )
+
+            elif mtype == "import_github_pr":
+                pr_ref = msg.get("prRef", "")
+                repo = msg.get("repoPath", "") or hub.repo_path
+                await hub.broadcast(
+                    {"type": "status_log", "message": "Fetching PR from GitHub...", "level": "info"}
+                )
+                try:
+                    pr_text = await asyncio.to_thread(fetch_github_pr, pr_ref, repo)
+                    hub.context = pr_text if not hub.context.strip() else f"{pr_text}\n\n{hub.context}"
+                    hub._save_settings()
+                    await hub.broadcast({"type": "brief_compiled", "brief": hub.context, "source": "github-pr"})
+                    await hub.broadcast(hub.state_payload())
+                except Exception as exc:
+                    await hub.broadcast(
+                        {"type": "status_log", "message": f"PR import failed: {exc}", "level": "error"}
+                    )
+
+            elif mtype == "compile_pr_brief":
+                repo = msg.get("repoPath", "") or hub.repo_path
+                extra = msg.get("extraNotes", "")
+                hub.repo_path = repo
+                await hub.broadcast(
+                    {"type": "status_log", "message": "Compiling PR brief...", "level": "info"}
+                )
+                try:
+                    brief, source = await hub.ai.compile_pr_brief(repo, extra)
+                    hub.context = brief
+                    hub._save_settings()
+                    await hub.broadcast({"type": "brief_compiled", "brief": brief, "source": source})
+                    await hub.broadcast(hub.state_payload())
+                except Exception as exc:
+                    await hub.broadcast(
+                        {"type": "status_log", "message": f"Brief compile failed: {exc}", "level": "error"}
+                    )
+
+            elif mtype == "start_listening":
+                try:
+                    hub.start_listening()
+                    await hub.broadcast(hub.state_payload())
+                    await hub.broadcast(
+                        {"type": "status_log", "message": "Listening to meeting audio...", "level": "info"}
+                    )
+                except Exception as exc:
+                    await hub.broadcast(
+                        {"type": "status_log", "message": f"Audio start failed: {exc}", "level": "error"}
+                    )
+
+            elif mtype == "stop_listening":
+                hub.stop_listening()
+                await hub.broadcast(hub.state_payload())
+                await hub.broadcast(
+                    {"type": "status_log", "message": "Stopped listening.", "level": "info"}
+                )
+
+            elif mtype == "trigger_answer":
+                await hub.trigger_answer(msg.get("question"), msg.get("mode", hub.default_mode))
+
+            elif mtype == "clear_transcript":
+                hub.recent_transcripts.clear()
+                await hub.broadcast({"type": "transcript_cleared"})
+
+    except WebSocketDisconnect:
+        hub.clients.discard(ws)
+
+
+if __name__ == "__main__":
+    uvicorn.run(app, host="127.0.0.1", port=8765, log_level="warning")

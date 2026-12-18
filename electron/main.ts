@@ -1,0 +1,320 @@
+import { app, BrowserWindow, globalShortcut, ipcMain, dialog, screen, Menu } from 'electron';
+import path from 'path';
+import { spawn, execSync, execFile, ChildProcess } from 'child_process';
+import fs from 'fs';
+
+function stripWin32NonClientFrame(win: BrowserWindow) {
+  if (process.platform !== 'win32' || win.isDestroyed()) return;
+  try {
+    const hwndBuf = win.getNativeWindowHandle();
+    const hwnd =
+      process.arch === 'x64'
+        ? hwndBuf.readBigUInt64LE(0).toString()
+        : hwndBuf.readUInt32LE(0).toString();
+    const psScript = `
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class Win32Frame {
+  [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")]
+  public static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
+  [DllImport("user32.dll", EntryPoint="SetWindowLongPtrW")]
+  public static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+  [DllImport("user32.dll")]
+  public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+  [DllImport("dwmapi.dll")]
+  public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+}
+"@
+$h = [IntPtr]::new(${hwnd})
+$style = [Win32Frame]::GetWindowLongPtr($h, -16).ToInt64()
+$removeMask = 0x00C00000 -bor 0x00040000 -bor 0x00800000 -bor 0x00400000 -bor 0x00080000
+$newStyle = ($style -band (-bnot $removeMask)) -bor 0x80000000
+[Win32Frame]::SetWindowLongPtr($h, -16, [IntPtr]::new($newStyle)) | Out-Null
+$ncDisabled = 1
+[Win32Frame]::DwmSetWindowAttribute($h, 2, [ref]$ncDisabled, 4) | Out-Null
+$noRound = 1
+[Win32Frame]::DwmSetWindowAttribute($h, 33, [ref]$noRound, 4) | Out-Null
+$noBorder = [int]([uint32]"0xFFFFFFFE")
+[Win32Frame]::DwmSetWindowAttribute($h, 35, [ref]$noBorder, 4) | Out-Null
+[Win32Frame]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, 0, 0, 0x0027) | Out-Null
+`;
+    execFile('powershell', ['-NoProfile', '-NonInteractive', '-Command', psScript], { windowsHide: true }, () => {});
+  } catch {
+    // ignore
+  }
+}
+
+let prepWindow: BrowserWindow | null = null;
+let overlayWindow: BrowserWindow | null = null;
+let pythonProc: ChildProcess | null = null;
+let isClickThrough = true;
+let isContentProtected = true;
+
+const isDev = !app.isPackaged;
+
+function getWindowUrl(route: 'prep' | 'overlay'): string {
+  if (isDev) {
+    return `http://localhost:5173/#/${route}`;
+  }
+  return `file://${path.join(__dirname, '../dist/index.html')}#/${route}`;
+}
+
+function startPythonSidecar() {
+  const projectRoot = isDev ? process.cwd() : path.join(process.resourcesPath);
+  const venvPython = path.join(projectRoot, 'backend', '.venv', 'Scripts', 'python.exe');
+  const pythonExec = fs.existsSync(venvPython) ? venvPython : 'python';
+  const serverScript = path.join(projectRoot, 'backend', 'server.py');
+
+  if (!fs.existsSync(serverScript)) {
+    console.warn('[Sidecar] backend/server.py not found at:', serverScript);
+    return;
+  }
+
+  // Clear any stale sidecar holding port 8765 on Windows
+  if (process.platform === 'win32') {
+    try {
+      execSync(
+        'powershell -NoProfile -Command "Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }"',
+        { stdio: 'ignore' }
+      );
+    } catch {
+      // ignore
+    }
+  }
+
+  pythonProc = spawn(pythonExec, [serverScript], {
+    cwd: path.join(projectRoot, 'backend'),
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+
+  pythonProc.stdout?.on('data', (data) => {
+    console.log(`[Sidecar] ${data.toString().trim()}`);
+  });
+
+  pythonProc.stderr?.on('data', (data) => {
+    console.error(`[Sidecar ERR] ${data.toString().trim()}`);
+  });
+
+  pythonProc.on('exit', (code) => {
+    console.log(`[Sidecar] exited with code ${code}`);
+    pythonProc = null;
+  });
+}
+
+function createPrepWindow() {
+  prepWindow = new BrowserWindow({
+    width: 860,
+    height: 800,
+    minWidth: 660,
+    minHeight: 560,
+    title: 'Xavi — Prep & Controls',
+    backgroundColor: '#090d16',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  prepWindow.loadURL(getWindowUrl('prep'));
+  prepWindow.on('closed', () => {
+    prepWindow = null;
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.close();
+    }
+  });
+}
+
+function createOverlayWindow() {
+  const primaryDisplay = screen.getPrimaryDisplay();
+  const { width: screenW } = primaryDisplay.workAreaSize;
+  const overlayW = 680;
+  const overlayH = 310;
+
+  overlayWindow = new BrowserWindow({
+    width: overlayW,
+    height: overlayH,
+    x: Math.round((screenW - overlayW) / 2),
+    y: 28,
+    type: 'toolbar',
+    frame: false,
+    thickFrame: false,
+    autoHideMenuBar: true,
+    transparent: true,
+    backgroundColor: '#00000000',
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    hasShadow: false,
+    resizable: false,
+    roundedCorners: false,
+    useContentSize: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  overlayWindow.setMenu(null);
+  overlayWindow.setMenuBarVisibility(false);
+  overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+  overlayWindow.setContentProtection(isContentProtected);
+  overlayWindow.setIgnoreMouseEvents(isClickThrough);
+
+  const reStrip = () => {
+    if (overlayWindow) stripWin32NonClientFrame(overlayWindow);
+  };
+  overlayWindow.once('ready-to-show', reStrip);
+  overlayWindow.on('show', reStrip);
+  overlayWindow.on('restore', reStrip);
+  overlayWindow.on('focus', reStrip);
+  overlayWindow.on('blur', reStrip);
+
+  overlayWindow.loadURL(getWindowUrl('overlay'));
+  overlayWindow.on('closed', () => {
+    overlayWindow = null;
+  });
+}
+
+function broadcastState() {
+  const state = { isClickThrough, isContentProtected };
+  prepWindow?.webContents.send('overlay:state', state);
+  overlayWindow?.webContents.send('overlay:state', state);
+}
+
+function registerShortcuts() {
+  // Hide/Show overlay
+  globalShortcut.register('CommandOrControl+Shift+H', () => {
+    if (!overlayWindow) return;
+    if (overlayWindow.isVisible()) {
+      overlayWindow.hide();
+    } else {
+      overlayWindow.showInactive();
+    }
+  });
+
+  // Toggle click-through lock (so user can move/resize overlay, then lock it again)
+  globalShortcut.register('CommandOrControl+Shift+L', () => {
+    if (!overlayWindow) return;
+    isClickThrough = !isClickThrough;
+    overlayWindow.setIgnoreMouseEvents(isClickThrough);
+    stripWin32NonClientFrame(overlayWindow);
+    broadcastState();
+  });
+
+  // Manual trigger: answer now based on latest transcript
+  globalShortcut.register('CommandOrControl+Shift+Space', () => {
+    overlayWindow?.webContents.send('hotkey:trigger-answer');
+    prepWindow?.webContents.send('hotkey:trigger-answer');
+  });
+
+  // Deep Antigravity repo query
+  globalShortcut.register('CommandOrControl+Shift+D', () => {
+    overlayWindow?.webContents.send('hotkey:deep-ask');
+    prepWindow?.webContents.send('hotkey:deep-ask');
+  });
+}
+
+app.whenReady().then(() => {
+  Menu.setApplicationMenu(null);
+  startPythonSidecar();
+  createPrepWindow();
+  createOverlayWindow();
+  registerShortcuts();
+
+  ipcMain.handle('overlay:get-state', () => ({
+    isClickThrough,
+    isContentProtected,
+    isVisible: overlayWindow?.isVisible() ?? false,
+  }));
+
+  ipcMain.handle('overlay:set-click-through', (_e, enabled: boolean) => {
+    isClickThrough = enabled;
+    if (overlayWindow) {
+      overlayWindow.setIgnoreMouseEvents(enabled);
+      stripWin32NonClientFrame(overlayWindow);
+    }
+    broadcastState();
+    return { isClickThrough };
+  });
+
+  ipcMain.handle('overlay:set-content-protection', (_e, enabled: boolean) => {
+    isContentProtected = enabled;
+    overlayWindow?.setContentProtection(enabled);
+    broadcastState();
+    return { isContentProtected };
+  });
+
+  ipcMain.handle('overlay:toggle-visibility', () => {
+    if (!overlayWindow) return false;
+    if (overlayWindow.isVisible()) {
+      overlayWindow.hide();
+      return false;
+    } else {
+      overlayWindow.showInactive();
+      return true;
+    }
+  });
+
+  ipcMain.handle('dialog:select-directory', async () => {
+    if (!prepWindow) return null;
+    const res = await dialog.showOpenDialog(prepWindow, {
+      properties: ['openDirectory'],
+      title: 'Select your PR / Project Repository',
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    return res.filePaths[0];
+  });
+
+  ipcMain.handle('window:focus-prep', () => {
+    if (prepWindow && !prepWindow.isDestroyed()) {
+      if (prepWindow.isMinimized()) prepWindow.restore();
+      prepWindow.show();
+      prepWindow.focus();
+    }
+  });
+
+  ipcMain.handle('overlay:get-displays', () => {
+    const primaryId = screen.getPrimaryDisplay().id;
+    return screen.getAllDisplays().map((d, idx) => ({
+      id: d.id,
+      label: d.label || `Display ${idx + 1}`,
+      width: d.workAreaSize.width,
+      height: d.workAreaSize.height,
+      isPrimary: d.id === primaryId,
+    }));
+  });
+
+  ipcMain.handle('overlay:set-display', (_e, displayId: number) => {
+    if (!overlayWindow) return;
+    const target = screen.getAllDisplays().find((d) => d.id === displayId);
+    if (!target) return;
+    const bounds = overlayWindow.getBounds();
+    const x = target.workArea.x + Math.round((target.workArea.width - bounds.width) / 2);
+    const y = target.workArea.y + 24;
+    overlayWindow.setPosition(x, y);
+  });
+});
+
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll();
+  if (pythonProc && pythonProc.pid) {
+    if (process.platform === 'win32') {
+      try {
+        execSync(`taskkill /PID ${pythonProc.pid} /T /F`, { stdio: 'ignore' });
+      } catch {
+        // ignore
+      }
+    } else if (!pythonProc.killed) {
+      pythonProc.kill();
+    }
+  }
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});
