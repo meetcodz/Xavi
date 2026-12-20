@@ -1,17 +1,31 @@
 import { useEffect, useState } from 'react';
+import xaviIcon from '../../assets/xavi-icon.png';
 import { OverlayState } from '../types';
 import { useCopilotSocket } from '../wsClient';
 import { useSmoothText } from '../useSmoothText';
 
 export function OverlayView() {
   const { connected, backendState, transcripts, answer, send } = useCopilotSocket();
-  const smooth = useSmoothText(answer.whatToSay, answer.isStreaming);
+  const smooth = useSmoothText(answer.whatToSay, answer.isStreaming, answer.id);
   const [overlayState, setOverlayState] = useState<OverlayState>({
     isClickThrough: true,
     isContentProtected: true,
   });
   const [followUp, setFollowUp] = useState('');
   const [copiedReply, setCopiedReply] = useState(false);
+
+  // Sync adjustable glass opacity & font size from localStorage across windows
+  useEffect(() => {
+    const applyAppearance = () => {
+      const opacity = localStorage.getItem('xavi:hudOpacity') || '0.62';
+      const fontSize = localStorage.getItem('xavi:hudFontSize') || '14';
+      document.documentElement.style.setProperty('--hud-opacity', opacity);
+      document.documentElement.style.setProperty('--hud-font-size', `${fontSize}px`);
+    };
+    applyAppearance();
+    window.addEventListener('storage', applyAppearance);
+    return () => window.removeEventListener('storage', applyAppearance);
+  }, []);
 
   useEffect(() => {
     window.copilotAPI?.getOverlayState().then(setOverlayState);
@@ -20,7 +34,7 @@ export function OverlayView() {
       send({ type: 'trigger_answer', mode: 'fast' });
     });
     const unsubDeep = window.copilotAPI?.onDeepAsk(() => {
-      send({ type: 'trigger_answer', mode: 'antigravity' });
+      send({ type: 'trigger_answer', mode: 'context' });
     });
     const unsubScreen = window.copilotAPI?.onScreenAsk(async () => {
       const imageBase64 = await window.copilotAPI?.captureScreenBase64();
@@ -61,13 +75,13 @@ export function OverlayView() {
       {/* Top Bar */}
       <div className="hud-topbar">
         <img
-          src="./xavi-icon.png"
+          src={xaviIcon}
           alt="Xavi"
           width={18}
           height={18}
           style={{
             borderRadius: 5,
-            background: 'rgba(255, 255, 255, 0.88)',
+            background: 'rgba(255, 255, 255, 0.9)',
             padding: 2,
             objectFit: 'contain',
           }}
@@ -107,40 +121,48 @@ export function OverlayView() {
         <div className="hud-pill-row">
           <div className="hud-live-ticker">
             {!connected
-              ? 'Connecting to sidecar...'
+              ? 'Connecting to Xavi...'
               : backendState.isListening
               ? latestTranscript || 'Listening to meeting audio...'
               : 'Idle — start listening in Prep'}
           </div>
           <div className="hud-question-pill">
             {smooth.isRevealing
-              ? answer.source === 'antigravity'
-                ? 'Xavi · PR thinking...'
+              ? answer.source === 'context'
+                ? 'Xavi · Context...'
                 : answer.source === 'screen'
-                ? 'Xavi · Screen thinking...'
+                ? 'Xavi · Screen...'
                 : 'Thinking...'
-              : answer.source === 'antigravity' && smooth.text
-              ? 'Xavi · PR'
+              : answer.source === 'context' && smooth.text
+              ? 'Xavi · Context'
               : answer.source === 'screen' && smooth.text
               ? 'Xavi · Screen'
               : 'What should I say?'}
           </div>
         </div>
 
-        {answer.howToSay && (
-          <div className="hud-how-cue">{answer.howToSay}</div>
-        )}
+        {answer.howToSay && <div className="hud-how-cue">{answer.howToSay}</div>}
 
         <div className="hud-answer-text">
           {smooth.text ||
             (answer.isStreaming
               ? ''
-              : 'When the other person finishes speaking, your natural response grounded in your PR & context will appear here.')}
+              : 'When the other person asks something, your natural spoken response grounded in your context will appear here.')}
           {smooth.isRevealing && <span className="hud-caret" />}
         </div>
+
+        {!smooth.isRevealing && answer.citations.length > 0 && (
+          <div className="hud-citations">
+            {answer.citations.map((c) => (
+              <span key={c} className="hud-citation-chip">
+                {c}
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Bottom Cluely-style Micro Toolbar */}
+      {/* Bottom Micro Toolbar */}
       <div className="hud-toolbar">
         <div className="hud-tool-group">
           <span
@@ -191,8 +213,8 @@ export function OverlayView() {
           </button>
           <button
             className="hud-icon-btn"
-            title="Open Xavi Prep & Controls"
-            aria-label="Open Prep & Controls"
+            title="Open Xavi Control Window"
+            aria-label="Open Xavi Control Window"
             onClick={() => window.copilotAPI?.focusPrepWindow()}
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -264,16 +286,16 @@ export function OverlayView() {
             className="hud-icon-btn"
             style={{ width: 'auto', padding: '0 6px', fontSize: 11.5 }}
             onClick={() => send({ type: 'clear_transcript' })}
-            title="Clear transcript"
+            title="Clear & reset (Ctrl+Shift+R)"
           >
-            New Chat
+            New
           </button>
           <span className="hud-keycap" title="Fast Reply (Ctrl+Shift+Space)">
             <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
               <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
             </svg>
           </span>
-          <span className="hud-keycap" title="Code + PR Reply (Ctrl+Shift+D)">
+          <span className="hud-keycap" title="Context Reply (Ctrl+Shift+D)">
             D
           </span>
         </div>

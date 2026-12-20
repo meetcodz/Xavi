@@ -1,23 +1,44 @@
-"""Windows WASAPI loopback + optional microphone capture (16kHz mono float32)."""
+"""Windows WASAPI loopback + optional microphone capture with anti-aliased 16kHz resampling."""
 
 import queue
 import threading
+from typing import Callable
+
 import numpy as np
+
+from logger import setup_logger
+
+logger = setup_logger("xavi.audio")
 
 try:
     import pyaudiowpatch as pyaudio
 except ImportError:
     pyaudio = None
 
+try:
+    import soxr
+except ImportError:
+    soxr = None
+
 
 TARGET_SAMPLE_RATE = 16000
 
 
-def _resample_to_16k_mono(data: np.ndarray, src_rate: int, channels: int) -> np.ndarray:
+def resample_to_16k_mono(data: np.ndarray, src_rate: int, channels: int) -> np.ndarray:
+    """Converts interleaved float32 PCM to anti-aliased 16kHz mono float32."""
+    if len(data) == 0:
+        return np.array([], dtype=np.float32)
     if channels > 1:
-        data = data.reshape(-1, channels).mean(axis=1)
+        usable = (len(data) // channels) * channels
+        data = data[:usable].reshape(-1, channels).mean(axis=1)
+    data = data.astype(np.float32, copy=False)
     if src_rate == TARGET_SAMPLE_RATE:
-        return data.astype(np.float32)
+        return data
+    if soxr is not None:
+        return soxr.resample(data, src_rate, TARGET_SAMPLE_RATE, quality="MQ").astype(
+            np.float32, copy=False
+        )
+    # Fallback only if soxr isn't installed
     duration = len(data) / float(src_rate)
     target_len = int(duration * TARGET_SAMPLE_RATE)
     if target_len <= 0:
@@ -27,8 +48,30 @@ def _resample_to_16k_mono(data: np.ndarray, src_rate: int, channels: int) -> np.
     return np.interp(x_new, x_old, data).astype(np.float32)
 
 
+def drain_queue(q: "queue.Queue[np.ndarray]") -> None:
+    while True:
+        try:
+            q.get_nowait()
+        except queue.Empty:
+            break
+
+
+def _put_bounded(q: "queue.Queue[np.ndarray]", chunk: np.ndarray) -> None:
+    """Drops oldest chunk instead of letting memory grow unbounded under CPU pressure."""
+    try:
+        q.put_nowait(chunk)
+    except queue.Full:
+        try:
+            q.get_nowait()
+        except queue.Empty:
+            pass
+        try:
+            q.put_nowait(chunk)
+        except queue.Full:
+            pass
+
+
 def list_loopback_devices() -> list[dict]:
-    """Lists available Windows WASAPI loopback (speaker/headphone) devices."""
     if pyaudio is None:
         return []
     p = pyaudio.PyAudio()
@@ -36,15 +79,14 @@ def list_loopback_devices() -> list[dict]:
     try:
         for dev in p.get_loopback_device_info_generator():
             devices.append({"index": int(dev["index"]), "name": str(dev["name"])})
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed to enumerate loopback devices: %s", exc)
     finally:
         p.terminate()
     return devices
 
 
 def list_mic_devices() -> list[dict]:
-    """Lists available Windows WASAPI microphone input devices."""
     if pyaudio is None:
         return []
     p = pyaudio.PyAudio()
@@ -59,8 +101,8 @@ def list_mic_devices() -> list[dict]:
                 and not dev.get("isLoopbackDevice", False)
             ):
                 devices.append({"index": int(dev["index"]), "name": str(dev["name"])})
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed to enumerate mic devices: %s", exc)
     finally:
         p.terminate()
     return devices
@@ -72,10 +114,12 @@ class _BaseAudioCapture:
         audio_queue: "queue.Queue[np.ndarray]",
         loopback: bool,
         device_index: int | None = None,
+        on_status: Callable[[str, str], None] | None = None,
     ):
         self.audio_queue = audio_queue
         self.loopback = loopback
         self.device_index = device_index
+        self.on_status = on_status
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -86,6 +130,7 @@ class _BaseAudioCapture:
             )
         if self._thread and self._thread.is_alive():
             return
+        drain_queue(self.audio_queue)
         self._stop_event.clear()
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
@@ -95,6 +140,7 @@ class _BaseAudioCapture:
         if self._thread:
             self._thread.join(timeout=2.0)
             self._thread = None
+        drain_queue(self.audio_queue)
 
     def _select_device(self, p: "pyaudio.PyAudio") -> dict:
         if self.device_index is not None:
@@ -111,6 +157,7 @@ class _BaseAudioCapture:
         return p.get_device_info_by_index(wasapi_info["defaultInputDevice"])
 
     def _run(self) -> None:
+        label = "speaker loopback" if self.loopback else "microphone"
         p = pyaudio.PyAudio()
         stream = None
         try:
@@ -123,9 +170,9 @@ class _BaseAudioCapture:
                 if self._stop_event.is_set():
                     return (None, pyaudio.paComplete)
                 pcm = np.frombuffer(in_data, dtype=np.float32)
-                mono_16k = _resample_to_16k_mono(pcm, src_rate, channels)
+                mono_16k = resample_to_16k_mono(pcm, src_rate, channels)
                 if len(mono_16k) > 0:
-                    self.audio_queue.put(mono_16k)
+                    _put_bounded(self.audio_queue, mono_16k)
                 return (None, pyaudio.paContinue)
 
             stream = p.open(
@@ -141,22 +188,38 @@ class _BaseAudioCapture:
 
             while not self._stop_event.is_set() and stream.is_active():
                 self._stop_event.wait(0.1)
+
+            if not self._stop_event.is_set() and self.on_status:
+                self.on_status(f"{label.capitalize()} disconnected.", "error")
+        except Exception as exc:
+            logger.exception("Audio capture error (%s): %s", label, exc)
+            if self.on_status:
+                self.on_status(f"Audio error ({label}): {exc}", "error")
         finally:
             if stream is not None:
-                stream.stop_stream()
-                stream.close()
+                try:
+                    stream.stop_stream()
+                    stream.close()
+                except Exception:
+                    pass
             p.terminate()
 
 
 class WasapiLoopbackCapture(_BaseAudioCapture):
-    """Captures Windows speaker/headphone output (the other person)."""
-
-    def __init__(self, audio_queue: "queue.Queue[np.ndarray]", device_index: int | None = None):
-        super().__init__(audio_queue, loopback=True, device_index=device_index)
+    def __init__(
+        self,
+        audio_queue: "queue.Queue[np.ndarray]",
+        device_index: int | None = None,
+        on_status: Callable[[str, str], None] | None = None,
+    ):
+        super().__init__(audio_queue, loopback=True, device_index=device_index, on_status=on_status)
 
 
 class MicCapture(_BaseAudioCapture):
-    """Captures Windows microphone input (your own voice)."""
-
-    def __init__(self, audio_queue: "queue.Queue[np.ndarray]", device_index: int | None = None):
-        super().__init__(audio_queue, loopback=False, device_index=device_index)
+    def __init__(
+        self,
+        audio_queue: "queue.Queue[np.ndarray]",
+        device_index: int | None = None,
+        on_status: Callable[[str, str], None] | None = None,
+    ):
+        super().__init__(audio_queue, loopback=False, device_index=device_index, on_status=on_status)

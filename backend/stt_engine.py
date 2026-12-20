@@ -1,5 +1,6 @@
-"""Local continuous Speech-to-Text + VAD + small-talk filter using faster-whisper."""
+"""Local continuous STT with thread-safe Whisper access, bounded interim windows, intent gate, and echo dedup."""
 
+import difflib
 import os
 import queue
 import re
@@ -11,6 +12,10 @@ from typing import Callable
 
 import numpy as np
 
+from logger import setup_logger
+
+logger = setup_logger("xavi.stt")
+
 try:
     from faster_whisper import WhisperModel
 except ImportError:
@@ -21,7 +26,8 @@ SAMPLE_RATE = 16000
 SPEECH_RMS_THRESHOLD = 0.014
 SILENCE_END_QUESTION = 0.85
 SILENCE_END_STATEMENT = 1.25
-INTERIM_INTERVAL_SECONDS = 0.85
+INTERIM_INTERVAL_SECONDS = 0.9
+INTERIM_TAIL_SECONDS = 5.0  # Prevents O(n^2) CPU blowup on long utterances
 MIN_SPEECH_SECONDS = 0.45
 MAX_UTTERANCE_SECONDS = 20.0
 
@@ -32,6 +38,13 @@ _FILLER_PHRASES = {
     "uh huh", "uh-huh", "mm hmm", "hmm", "thank you", "thanks",
     "hello", "hi", "hey", "bye", "goodbye", "one second", "hold on",
 }
+
+_QUESTION_LEAD_RE = re.compile(
+    r"\b(what|why|how|when|where|who|which|can you|could you|would you|do you|"
+    r"did you|is there|are we|should we|will it|does it|walk me through|"
+    r"tell me about|thoughts on|concerns about|any blockers|any updates|explain)\b",
+    re.IGNORECASE,
+)
 
 
 def is_ignorable_utterance(text: str) -> bool:
@@ -50,11 +63,31 @@ def is_ignorable_utterance(text: str) -> bool:
     return False
 
 
+def is_question_or_prompt(text: str) -> bool:
+    """Returns True when an utterance likely asks for a response."""
+    cleaned = text.strip()
+    if not cleaned:
+        return False
+    if "?" in cleaned:
+        return True
+    return bool(_QUESTION_LEAD_RE.search(cleaned))
+
+
+def is_echo_duplicate(mic_text: str, recent_them_text: str, threshold: float = 0.72) -> bool:
+    """Detects laptop-speaker bleed captured by the user's mic."""
+    a = re.sub(r"[^a-z0-9\s]", "", mic_text.lower()).strip()
+    b = re.sub(r"[^a-z0-9\s]", "", recent_them_text.lower()).strip()
+    if not a or not b or len(a) < 8:
+        return False
+    return difflib.SequenceMatcher(None, a, b).ratio() >= threshold
+
+
 class SharedWhisperHolder:
-    """Shares a single loaded WhisperModel across speaker and mic streams."""
+    """Shares a single WhisperModel safely across speaker and mic threads."""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        self._load_lock = threading.Lock()
+        self._infer_lock = threading.Lock()
         self._model: "WhisperModel | None" = None
 
     def get(self, on_status: Callable[[str, str], None]) -> "WhisperModel":
@@ -62,19 +95,29 @@ class SharedWhisperHolder:
             raise RuntimeError(
                 "faster-whisper is not installed. Run: pip install -r backend/requirements.txt"
             )
-        with self._lock:
+        with self._load_lock:
             if self._model is None:
                 model_name = os.getenv("WHISPER_MODEL", "base.en")
                 device = os.getenv("WHISPER_DEVICE", "auto")
                 compute_type = "int8" if device == "cpu" else "default"
                 on_status(f"Loading local Whisper model ({model_name})...", "info")
+                logger.info("Loading Whisper model %s on %s (%s)", model_name, device, compute_type)
                 self._model = WhisperModel(model_name, device=device, compute_type=compute_type)
                 on_status(f"Whisper ({model_name}) ready.", "info")
             return self._model
 
+    def transcribe(
+        self, audio: np.ndarray, on_status: Callable[[str, str], None], **kwargs
+    ) -> str:
+        model = self.get(on_status)
+        # Serialize CTranslate2 calls so dual-channel threads never race or corrupt state
+        with self._infer_lock:
+            segments, _ = model.transcribe(audio, **kwargs)
+            return " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
+
 
 class LocalWhisperSTT:
-    """Streams audio chunks through VAD + faster-whisper for live turns."""
+    """Streams audio chunks through VAD + serialized faster-whisper for live turns."""
 
     def __init__(
         self,
@@ -112,8 +155,7 @@ class LocalWhisperSTT:
             self._thread = None
 
     def _transcribe_buffer(self, audio: np.ndarray, beam_size: int = 2) -> str:
-        model = self.model_holder.get(self.on_status)
-        kwargs = {
+        kwargs: dict = {
             "language": "en",
             "beam_size": beam_size,
             "vad_filter": True,
@@ -121,13 +163,13 @@ class LocalWhisperSTT:
         }
         if self.initial_prompt:
             kwargs["initial_prompt"] = self.initial_prompt[:220]
-        segments, _ = model.transcribe(audio, **kwargs)
-        return " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
+        return self.model_holder.transcribe(audio, self.on_status, **kwargs)
 
     def _run(self) -> None:
         try:
             self.model_holder.get(self.on_status)
         except Exception as exc:
+            logger.exception("STT init error: %s", exc)
             self.on_status(f"STT init error: {exc}", "error")
             return
 
@@ -139,6 +181,7 @@ class LocalWhisperSTT:
         last_level_time = 0.0
         speech_start_time = 0.0
         last_interim_text = ""
+        tail_max_samples = int(SAMPLE_RATE * INTERIM_TAIL_SECONDS)
 
         while not self._stop_event.is_set():
             try:
@@ -178,7 +221,9 @@ class LocalWhisperSTT:
             ):
                 last_interim_time = now
                 audio = np.concatenate(utterance_chunks)
-                text = self._transcribe_buffer(audio, beam_size=1)
+                # Bounded tail window prevents O(n^2) CPU stall during long turns
+                tail = audio[-tail_max_samples:] if len(audio) > tail_max_samples else audio
+                text = self._transcribe_buffer(tail, beam_size=1)
                 if text:
                     last_interim_text = text
                     ts = datetime.now().strftime("%H:%M:%S")

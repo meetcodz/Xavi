@@ -1,4 +1,17 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, dialog, screen, Menu, Tray, nativeImage, desktopCapturer } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  globalShortcut,
+  ipcMain,
+  dialog,
+  screen,
+  Menu,
+  Tray,
+  nativeImage,
+  desktopCapturer,
+  safeStorage,
+} from 'electron';
+import crypto from 'crypto';
 import path from 'path';
 import { spawn, execSync, ChildProcess } from 'child_process';
 import fs from 'fs';
@@ -44,26 +57,23 @@ function stripWin32NonClientFrame(win: BrowserWindow, clickThrough = isClickThro
         ? Number(hwndBuf.readBigUInt64LE(0))
         : hwndBuf.readUInt32LE(0);
 
-    // Strip WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME | WS_SYSMENU, enforce WS_POPUP
     const style = BigInt(api.GetWindowLongPtrW(hwnd, -16));
     const removeMask = 0x00C00000n | 0x00040000n | 0x00800000n | 0x00400000n | 0x00080000n;
     const newStyle = Number(((style & ~removeMask) | 0x80000000n) & 0xFFFFFFFFn);
     api.SetWindowLongPtrW(hwnd, -16, newStyle);
 
-    // Mark as WS_EX_TOOLWINDOW (+ WS_EX_NOACTIVATE when locked) so DWM & window managers leave it undecorated
     const exStyle = BigInt(api.GetWindowLongPtrW(hwnd, -20));
-    let newEx = exStyle | 0x00000080n;
-    if (clickThrough) newEx |= 0x08000000n;
+    let newEx = exStyle | 0x00000080n; // WS_EX_TOOLWINDOW
+    if (clickThrough) newEx |= 0x08000000n; // WS_EX_NOACTIVATE
     else newEx &= ~0x08000000n;
     api.SetWindowLongPtrW(hwnd, -20, Number(newEx & 0xFFFFFFFFn));
 
-    // Disable DWM non-client rendering, corner rounding, and border color
-    api.DwmSetWindowAttribute(hwnd, 2, [1], 4);
-    api.DwmSetWindowAttribute(hwnd, 33, [1], 4);
-    api.DwmSetWindowAttribute(hwnd, 35, [0xFFFFFFFE], 4);
-    api.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0027);
-  } catch {
-    // ignore
+    api.DwmSetWindowAttribute(hwnd, 2, [1], 4); // DWMWA_NCRENDERING_POLICY = DISABLED
+    api.DwmSetWindowAttribute(hwnd, 33, [1], 4); // DWMWA_WINDOW_CORNER_PREFERENCE = DONOTROUND
+    api.DwmSetWindowAttribute(hwnd, 35, [0xFFFFFFFE], 4); // DWMWA_BORDER_COLOR = NONE
+    api.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0027); // SWP_FRAMECHANGED | NOSIZE | NOMOVE | NOZORDER
+  } catch (err) {
+    console.warn('[Win32Frame] strip failed:', err);
   }
 }
 
@@ -74,14 +84,86 @@ let pythonProc: ChildProcess | null = null;
 let isQuitting = false;
 let isClickThrough = true;
 let isContentProtected = true;
+let isPrepProtected = false;
+let selectedDisplayId: number | null = null;
+
+const wsToken = crypto.randomBytes(32).toString('base64url');
+let sidecarPort: number | null = null;
+let restartAttempts = 0;
+const MAX_RESTART_ATTEMPTS = 5;
 
 const isDev = !app.isPackaged;
+
+// Prevent duplicate overlapping instances
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (prepWindow && !prepWindow.isDestroyed()) {
+      if (prepWindow.isMinimized()) prepWindow.restore();
+      prepWindow.show();
+      prepWindow.focus();
+    }
+  });
+}
+
+function getSecretPath(): string {
+  return path.join(app.getPath('userData'), 'gemini-key.enc');
+}
+
+function readStoredGeminiKey(): string {
+  try {
+    const p = getSecretPath();
+    if (!fs.existsSync(p) || !safeStorage.isEncryptionAvailable()) return '';
+    return safeStorage.decryptString(fs.readFileSync(p)).trim();
+  } catch (err) {
+    console.warn('[Secrets] Failed to read encrypted key:', err);
+    return '';
+  }
+}
+
+function writeStoredGeminiKey(key: string): boolean {
+  try {
+    const p = getSecretPath();
+    if (!key.trim()) {
+      if (fs.existsSync(p)) fs.unlinkSync(p);
+      return true;
+    }
+    if (!safeStorage.isEncryptionAvailable()) return false;
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, safeStorage.encryptString(key.trim()));
+    return true;
+  } catch (err) {
+    console.warn('[Secrets] Failed to save encrypted key:', err);
+    return false;
+  }
+}
 
 function getWindowUrl(route: 'prep' | 'overlay'): string {
   if (isDev) {
     return `http://localhost:5173/#/${route}`;
   }
   return `file://${path.join(__dirname, '../dist/index.html')}#/${route}`;
+}
+
+function lockDownNavigation(win: BrowserWindow) {
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event, url) => {
+    const allowed =
+      url.startsWith('http://localhost:5173') ||
+      url.startsWith('file://');
+    if (!allowed) {
+      event.preventDefault();
+    }
+  });
+}
+
+function broadcastEndpoint() {
+  if (!sidecarPort) return;
+  const payload = { port: sidecarPort, token: wsToken };
+  prepWindow?.webContents.send('sidecar:endpoint', payload);
+  overlayWindow?.webContents.send('sidecar:endpoint', payload);
 }
 
 function startPythonSidecar() {
@@ -95,26 +177,44 @@ function startPythonSidecar() {
     return;
   }
 
-  // Clear any stale sidecar holding port 8765 on Windows
-  if (process.platform === 'win32') {
-    try {
-      execSync(
-        'powershell -NoProfile -Command "Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }"',
-        { stdio: 'ignore' }
-      );
-    } catch {
-      // ignore
-    }
-  }
+  const storedKey = readStoredGeminiKey();
+  const childEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    XAVI_WS_TOKEN: wsToken,
+    XAVI_DATA_DIR: app.getPath('userData'),
+    XAVI_PORT: '0',
+    ...(storedKey ? { GEMINI_API_KEY: storedKey } : {}),
+  };
 
-  pythonProc = spawn(pythonExec, [serverScript], {
+  pythonProc = spawn(pythonExec, [serverScript, '--host', '127.0.0.1', '--port', '0'], {
     cwd: path.join(projectRoot, 'backend'),
+    env: childEnv,
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });
 
+  let stdoutBuf = '';
   pythonProc.stdout?.on('data', (data) => {
-    console.log(`[Sidecar] ${data.toString().trim()}`);
+    stdoutBuf += data.toString();
+    const lines = stdoutBuf.split(/\r?\n/);
+    stdoutBuf = lines.pop() ?? '';
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed.event === 'ready' && typeof parsed.port === 'number') {
+          sidecarPort = parsed.port;
+          restartAttempts = 0;
+          console.log(`[Sidecar] Ready on 127.0.0.1:${sidecarPort}`);
+          broadcastEndpoint();
+          continue;
+        }
+      } catch {
+        // non-JSON log line
+      }
+      console.log(`[Sidecar] ${trimmed}`);
+    }
   });
 
   pythonProc.stderr?.on('data', (data) => {
@@ -124,12 +224,16 @@ function startPythonSidecar() {
   pythonProc.on('exit', (code) => {
     console.log(`[Sidecar] exited with code ${code}`);
     pythonProc = null;
-    if (!isQuitting && code !== 0) {
+    sidecarPort = null;
+    if (!isQuitting && code !== 0 && restartAttempts < MAX_RESTART_ATTEMPTS) {
+      restartAttempts += 1;
+      const delay = Math.min(10000, 1000 * Math.pow(2, restartAttempts - 1));
+      console.log(`[Sidecar] Restarting in ${delay}ms (attempt ${restartAttempts}/${MAX_RESTART_ATTEMPTS})`);
       setTimeout(() => {
         if (!isQuitting && !pythonProc) {
           startPythonSidecar();
         }
-      }, 1500);
+      }, delay);
     }
   });
 }
@@ -196,9 +300,9 @@ function createTray() {
 
 function createPrepWindow() {
   prepWindow = new BrowserWindow({
-    width: 860,
-    height: 800,
-    minWidth: 660,
+    width: 900,
+    height: 780,
+    minWidth: 680,
     minHeight: 560,
     title: 'Xavi — AI Meeting Assistant',
     icon: getIconPath(),
@@ -210,6 +314,8 @@ function createPrepWindow() {
     },
   });
 
+  lockDownNavigation(prepWindow);
+  prepWindow.setContentProtection(isPrepProtected);
   prepWindow.loadURL(getWindowUrl('prep'));
   prepWindow.on('closed', () => {
     prepWindow = null;
@@ -221,6 +327,7 @@ function createPrepWindow() {
 
 function createOverlayWindow() {
   const primaryDisplay = screen.getPrimaryDisplay();
+  selectedDisplayId = primaryDisplay.id;
   const { width: screenW } = primaryDisplay.workAreaSize;
   const overlayW = 680;
   const overlayH = 310;
@@ -230,6 +337,7 @@ function createOverlayWindow() {
     height: overlayH,
     x: Math.round((screenW - overlayW) / 2),
     y: 28,
+    show: false, // Prevent pre-WDA frame flash during screen share
     frame: false,
     thickFrame: false,
     autoHideMenuBar: true,
@@ -248,6 +356,7 @@ function createOverlayWindow() {
     },
   });
 
+  lockDownNavigation(overlayWindow);
   overlayWindow.setMenu(null);
   overlayWindow.setMenuBarVisibility(false);
   overlayWindow.setAlwaysOnTop(true, 'screen-saver');
@@ -259,14 +368,16 @@ function createOverlayWindow() {
     if (overlayWindow) stripWin32NonClientFrame(overlayWindow, isClickThrough);
   };
   overlayWindow.once('ready-to-show', () => {
+    if (!overlayWindow) return;
+    overlayWindow.setContentProtection(isContentProtected);
     reStrip();
+    overlayWindow.showInactive();
     setTimeout(reStrip, 80);
   });
   overlayWindow.on('show', reStrip);
   overlayWindow.on('restore', reStrip);
   overlayWindow.on('focus', reStrip);
   overlayWindow.on('blur', reStrip);
-  overlayWindow.on('move', reStrip);
   overlayWindow.on('always-on-top-changed', reStrip);
 
   overlayWindow.loadURL(getWindowUrl('overlay'));
@@ -276,13 +387,12 @@ function createOverlayWindow() {
 }
 
 function broadcastState() {
-  const state = { isClickThrough, isContentProtected };
+  const state = { isClickThrough, isContentProtected, isPrepProtected };
   prepWindow?.webContents.send('overlay:state', state);
   overlayWindow?.webContents.send('overlay:state', state);
 }
 
 function registerShortcuts() {
-  // Hide/Show overlay
   globalShortcut.register('CommandOrControl+Shift+H', () => {
     if (!overlayWindow) return;
     if (overlayWindow.isVisible()) {
@@ -293,7 +403,6 @@ function registerShortcuts() {
     }
   });
 
-  // Toggle click-through lock (so user can move/resize overlay, then lock it again)
   globalShortcut.register('CommandOrControl+Shift+L', () => {
     if (!overlayWindow) return;
     isClickThrough = !isClickThrough;
@@ -302,31 +411,26 @@ function registerShortcuts() {
     broadcastState();
   });
 
-  // Manual trigger: answer now based on latest transcript
   globalShortcut.register('CommandOrControl+Shift+Space', () => {
     overlayWindow?.webContents.send('hotkey:trigger-answer');
     prepWindow?.webContents.send('hotkey:trigger-answer');
   });
 
-  // Deep PR / codebase query
   globalShortcut.register('CommandOrControl+Shift+D', () => {
     overlayWindow?.webContents.send('hotkey:deep-ask');
     prepWindow?.webContents.send('hotkey:deep-ask');
   });
 
-  // Screen-aware reply (captures screen excluding Xavi + latest transcript)
   globalShortcut.register('CommandOrControl+Shift+S', () => {
     overlayWindow?.webContents.send('hotkey:screen-ask');
     prepWindow?.webContents.send('hotkey:screen-ask');
   });
 
-  // Cancel active reply & reset overlay
   globalShortcut.register('CommandOrControl+Shift+R', () => {
     overlayWindow?.webContents.send('hotkey:reset');
     prepWindow?.webContents.send('hotkey:reset');
   });
 
-  // Nudge overlay position without unlocking or dragging
   const nudgeOverlay = (dx: number, dy: number) => {
     if (!overlayWindow || overlayWindow.isDestroyed()) return;
     const [x, y] = overlayWindow.getPosition();
@@ -345,6 +449,7 @@ function registerShortcuts() {
 }
 
 app.whenReady().then(() => {
+  if (!gotLock) return;
   if (process.platform === 'win32') {
     app.setAppUserModelId('com.xavi.meetingcopilot');
   }
@@ -355,9 +460,20 @@ app.whenReady().then(() => {
   createTray();
   registerShortcuts();
 
+  ipcMain.handle('sidecar:get-endpoint', () =>
+    sidecarPort ? { port: sidecarPort, token: wsToken } : null
+  );
+
+  ipcMain.handle('secrets:has-gemini-key', () => Boolean(readStoredGeminiKey()));
+  ipcMain.handle('secrets:set-gemini-key', (_e, key: string) => {
+    const ok = writeStoredGeminiKey(key);
+    return { ok };
+  });
+
   ipcMain.handle('overlay:get-state', () => ({
     isClickThrough,
     isContentProtected,
+    isPrepProtected,
     isVisible: overlayWindow?.isVisible() ?? false,
   }));
 
@@ -381,6 +497,13 @@ app.whenReady().then(() => {
     return { isContentProtected };
   });
 
+  ipcMain.handle('overlay:set-prep-protection', (_e, enabled: boolean) => {
+    isPrepProtected = enabled;
+    prepWindow?.setContentProtection(enabled);
+    broadcastState();
+    return { isPrepProtected };
+  });
+
   ipcMain.handle('overlay:toggle-visibility', () => {
     if (!overlayWindow) return false;
     if (overlayWindow.isVisible()) {
@@ -397,10 +520,27 @@ app.whenReady().then(() => {
     if (!prepWindow) return null;
     const res = await dialog.showOpenDialog(prepWindow, {
       properties: ['openDirectory'],
-      title: 'Select your PR / Project Repository',
+      title: 'Select Repository or Context Folder',
     });
     if (res.canceled || res.filePaths.length === 0) return null;
     return res.filePaths[0];
+  });
+
+  ipcMain.handle('dialog:import-document', async () => {
+    if (!prepWindow) return null;
+    const res = await dialog.showOpenDialog(prepWindow, {
+      properties: ['openFile'],
+      title: 'Import Context Document',
+      filters: [{ name: 'Text & Markdown', extensions: ['md', 'txt', 'diff', 'json', 'yml', 'yaml'] }],
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    const filePath = res.filePaths[0];
+    try {
+      const content = fs.readFileSync(filePath, 'utf-8').slice(0, 200_000);
+      return { name: path.basename(filePath), content };
+    } catch {
+      return null;
+    }
   });
 
   ipcMain.handle('window:focus-prep', () => {
@@ -426,10 +566,12 @@ app.whenReady().then(() => {
     if (!overlayWindow) return;
     const target = screen.getAllDisplays().find((d) => d.id === displayId);
     if (!target) return;
+    selectedDisplayId = displayId;
     const bounds = overlayWindow.getBounds();
     const x = target.workArea.x + Math.round((target.workArea.width - bounds.width) / 2);
     const y = target.workArea.y + 24;
     overlayWindow.setPosition(x, y);
+    stripWin32NonClientFrame(overlayWindow, isClickThrough);
   });
 
   ipcMain.handle('screen:capture-base64', async () => {
@@ -438,11 +580,14 @@ app.whenReady().then(() => {
         types: ['screen'],
         thumbnailSize: { width: 1280, height: 720 },
       });
-      const primary = sources[0];
-      if (!primary) return null;
-      const jpeg = primary.thumbnail.toJPEG(75);
-      return jpeg.toString('base64');
-    } catch {
+      if (sources.length === 0) return null;
+      const target =
+        selectedDisplayId !== null
+          ? sources.find((s) => s.display_id === String(selectedDisplayId)) || sources[0]
+          : sources[0];
+      return target.thumbnail.toJPEG(75).toString('base64');
+    } catch (err) {
+      console.warn('[ScreenCapture] failed:', err);
       return null;
     }
   });
@@ -456,7 +601,7 @@ app.on('will-quit', () => {
       try {
         execSync(`taskkill /PID ${pythonProc.pid} /T /F`, { stdio: 'ignore' });
       } catch {
-        // ignore
+        // process may already have exited
       }
     } else if (!pythonProc.killed) {
       pythonProc.kill();

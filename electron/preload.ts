@@ -3,17 +3,37 @@ import { contextBridge, ipcRenderer } from 'electron';
 export interface OverlayState {
   isClickThrough: boolean;
   isContentProtected: boolean;
+  isPrepProtected?: boolean;
   isVisible?: boolean;
 }
 
+export interface SidecarEndpoint {
+  port: number;
+  token: string;
+}
+
 contextBridge.exposeInMainWorld('copilotAPI', {
+  getSidecarEndpoint: (): Promise<SidecarEndpoint | null> =>
+    ipcRenderer.invoke('sidecar:get-endpoint'),
+  onSidecarEndpoint: (cb: (ep: SidecarEndpoint) => void) => {
+    const listener = (_e: unknown, ep: SidecarEndpoint) => cb(ep);
+    ipcRenderer.on('sidecar:endpoint', listener);
+    return () => ipcRenderer.removeListener('sidecar:endpoint', listener);
+  },
+  hasStoredGeminiKey: (): Promise<boolean> => ipcRenderer.invoke('secrets:has-gemini-key'),
+  setStoredGeminiKey: (key: string): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('secrets:set-gemini-key', key),
   getOverlayState: (): Promise<OverlayState> => ipcRenderer.invoke('overlay:get-state'),
   setClickThrough: (enabled: boolean) => ipcRenderer.invoke('overlay:set-click-through', enabled),
   setContentProtection: (enabled: boolean) =>
     ipcRenderer.invoke('overlay:set-content-protection', enabled),
+  setPrepProtection: (enabled: boolean) =>
+    ipcRenderer.invoke('overlay:set-prep-protection', enabled),
   toggleOverlayVisibility: (): Promise<boolean> =>
     ipcRenderer.invoke('overlay:toggle-visibility'),
   selectDirectory: (): Promise<string | null> => ipcRenderer.invoke('dialog:select-directory'),
+  importDocument: (): Promise<{ name: string; content: string } | null> =>
+    ipcRenderer.invoke('dialog:import-document'),
   focusPrepWindow: (): Promise<void> => ipcRenderer.invoke('window:focus-prep'),
   getDisplays: () => ipcRenderer.invoke('overlay:get-displays'),
   setDisplay: (displayId: number) => ipcRenderer.invoke('overlay:set-display', displayId),

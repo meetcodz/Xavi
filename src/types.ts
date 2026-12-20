@@ -1,7 +1,13 @@
 export interface OverlayState {
   isClickThrough: boolean;
   isContentProtected: boolean;
+  isPrepProtected?: boolean;
   isVisible?: boolean;
+}
+
+export interface SidecarEndpoint {
+  port: number;
+  token: string;
 }
 
 export interface DisplayInfo {
@@ -13,11 +19,17 @@ export interface DisplayInfo {
 }
 
 export interface CopilotAPI {
+  getSidecarEndpoint: () => Promise<SidecarEndpoint | null>;
+  onSidecarEndpoint: (cb: (ep: SidecarEndpoint) => void) => () => void;
+  hasStoredGeminiKey: () => Promise<boolean>;
+  setStoredGeminiKey: (key: string) => Promise<{ ok: boolean }>;
   getOverlayState: () => Promise<OverlayState>;
   setClickThrough: (enabled: boolean) => Promise<{ isClickThrough: boolean }>;
   setContentProtection: (enabled: boolean) => Promise<{ isContentProtected: boolean }>;
+  setPrepProtection: (enabled: boolean) => Promise<{ isPrepProtected: boolean }>;
   toggleOverlayVisibility: () => Promise<boolean>;
   selectDirectory: () => Promise<string | null>;
+  importDocument: () => Promise<{ name: string; content: string } | null>;
   focusPrepWindow: () => Promise<void>;
   getDisplays: () => Promise<DisplayInfo[]>;
   setDisplay: (displayId: number) => Promise<void>;
@@ -44,11 +56,35 @@ export interface TranscriptLine {
 }
 
 export interface AnswerState {
+  id: number;
   question: string;
   howToSay: string;
   whatToSay: string;
   isStreaming: boolean;
-  source: 'fast' | 'antigravity' | 'screen';
+  source: 'fast' | 'context' | 'screen';
+  citations: string[];
+}
+
+export interface MeetingListItem {
+  id: string;
+  title: string;
+  profile: string;
+  started_at: string;
+  ended_at: string | null;
+  has_summary: number | boolean;
+  turn_count: number;
+}
+
+export interface MeetingDetail {
+  id: string;
+  title: string;
+  profile: string;
+  context: string;
+  summary_md: string;
+  follow_up_md: string;
+  started_at: string;
+  ended_at: string | null;
+  utterances: { id: string; speaker: string; text: string; created_at: string }[];
 }
 
 export type TonePreset =
@@ -64,5 +100,6 @@ export type MeetingProfile =
   | 'client'
   | 'interview';
 
-export type AnswerMode = 'antigravity' | 'fast';
+export type AnswerMode = 'context' | 'fast';
+export type AutoTriggerMode = 'questions' | 'always' | 'manual';
 export type AIProvider = 'gemini' | 'ollama';
