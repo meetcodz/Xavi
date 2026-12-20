@@ -71,7 +71,7 @@ function stripWin32NonClientFrame(win: BrowserWindow, clickThrough = isClickThro
     api.DwmSetWindowAttribute(hwnd, 2, [1], 4); // DWMWA_NCRENDERING_POLICY = DISABLED
     api.DwmSetWindowAttribute(hwnd, 33, [1], 4); // DWMWA_WINDOW_CORNER_PREFERENCE = DONOTROUND
     api.DwmSetWindowAttribute(hwnd, 35, [0xFFFFFFFE], 4); // DWMWA_BORDER_COLOR = NONE
-    api.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0027); // SWP_FRAMECHANGED | NOSIZE | NOMOVE | NOZORDER
+    api.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0037); // SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE
   } catch (err) {
     console.warn('[Win32Frame] strip failed:', err);
   }
@@ -91,6 +91,7 @@ let selectedDisplayId: number | null = null;
 const wsToken = crypto.randomBytes(32).toString('base64url');
 let sidecarPort: number | null = null;
 let restartAttempts = 0;
+let healthyTimer: NodeJS.Timeout | null = null;
 const MAX_RESTART_ATTEMPTS = 5;
 
 const isDev = !app.isPackaged;
@@ -206,8 +207,11 @@ function startPythonSidecar() {
         const parsed = JSON.parse(trimmed);
         if (parsed.event === 'ready' && typeof parsed.port === 'number') {
           sidecarPort = parsed.port;
-          restartAttempts = 0;
           console.log(`[Sidecar] Ready on 127.0.0.1:${sidecarPort}`);
+          if (healthyTimer) clearTimeout(healthyTimer);
+          healthyTimer = setTimeout(() => {
+            restartAttempts = 0;
+          }, 10000);
           broadcastEndpoint();
           continue;
         }
@@ -224,6 +228,10 @@ function startPythonSidecar() {
 
   pythonProc.on('exit', (code) => {
     console.log(`[Sidecar] exited with code ${code}`);
+    if (healthyTimer) {
+      clearTimeout(healthyTimer);
+      healthyTimer = null;
+    }
     pythonProc = null;
     sidecarPort = null;
     if (!isQuitting && code !== 0 && restartAttempts < MAX_RESTART_ATTEMPTS) {

@@ -17,8 +17,7 @@ from ai_engine import MeetingAIEngine, fetch_github_pr
 from audio_capture import (
     MicCapture,
     WasapiLoopbackCapture,
-    list_loopback_devices,
-    list_mic_devices,
+    list_audio_devices,
 )
 from logger import setup_logger
 from retrieval import (
@@ -159,10 +158,9 @@ class CopilotHub:
         )
 
     async def refresh_probes(self) -> None:
-        """Runs slow device & Ollama probes off the event loop and caches results."""
-        speaker_devs, mic_devs, ollama_models = await asyncio.gather(
-            asyncio.to_thread(list_loopback_devices),
-            asyncio.to_thread(list_mic_devices),
+        """Runs device (single locked PyAudio session) & Ollama probes off the event loop."""
+        (speaker_devs, mic_devs), ollama_models = await asyncio.gather(
+            asyncio.to_thread(list_audio_devices),
             self.ai.list_ollama_models(),
         )
         self._cached_speaker_devices = speaker_devs

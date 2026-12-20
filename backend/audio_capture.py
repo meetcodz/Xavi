@@ -22,6 +22,7 @@ except ImportError:
 
 
 TARGET_SAMPLE_RATE = 16000
+_PORTAUDIO_LOCK = threading.Lock()
 
 
 def resample_to_16k_mono(data: np.ndarray, src_rate: int, channels: int) -> np.ndarray:
@@ -71,41 +72,42 @@ def _put_bounded(q: "queue.Queue[np.ndarray]", chunk: np.ndarray) -> None:
             pass
 
 
-def list_loopback_devices() -> list[dict]:
+def list_audio_devices() -> tuple[list[dict], list[dict]]:
+    """Lists WASAPI loopback and mic devices safely in ONE locked PyAudio session."""
     if pyaudio is None:
-        return []
-    p = pyaudio.PyAudio()
-    devices: list[dict] = []
-    try:
-        for dev in p.get_loopback_device_info_generator():
-            devices.append({"index": int(dev["index"]), "name": str(dev["name"])})
-    except Exception as exc:
-        logger.warning("Failed to enumerate loopback devices: %s", exc)
-    finally:
-        p.terminate()
-    return devices
+        return ([], [])
+    loopback: list[dict] = []
+    mics: list[dict] = []
+    with _PORTAUDIO_LOCK:
+        p = pyaudio.PyAudio()
+        try:
+            for dev in p.get_loopback_device_info_generator():
+                loopback.append({"index": int(dev["index"]), "name": str(dev["name"])})
+        except Exception as exc:
+            logger.warning("Failed to enumerate loopback devices: %s", exc)
+        try:
+            wasapi_idx = p.get_host_api_info_by_type(pyaudio.paWASAPI)["index"]
+            for i in range(p.get_device_count()):
+                dev = p.get_device_info_by_index(i)
+                if (
+                    int(dev.get("hostApi", -1)) == wasapi_idx
+                    and int(dev.get("maxInputChannels", 0)) > 0
+                    and not dev.get("isLoopbackDevice", False)
+                ):
+                    mics.append({"index": int(dev["index"]), "name": str(dev["name"])})
+        except Exception as exc:
+            logger.warning("Failed to enumerate mic devices: %s", exc)
+        finally:
+            p.terminate()
+    return (loopback, mics)
+
+
+def list_loopback_devices() -> list[dict]:
+    return list_audio_devices()[0]
 
 
 def list_mic_devices() -> list[dict]:
-    if pyaudio is None:
-        return []
-    p = pyaudio.PyAudio()
-    devices: list[dict] = []
-    try:
-        wasapi_idx = p.get_host_api_info_by_type(pyaudio.paWASAPI)["index"]
-        for i in range(p.get_device_count()):
-            dev = p.get_device_info_by_index(i)
-            if (
-                int(dev.get("hostApi", -1)) == wasapi_idx
-                and int(dev.get("maxInputChannels", 0)) > 0
-                and not dev.get("isLoopbackDevice", False)
-            ):
-                devices.append({"index": int(dev["index"]), "name": str(dev["name"])})
-    except Exception as exc:
-        logger.warning("Failed to enumerate mic devices: %s", exc)
-    finally:
-        p.terminate()
-    return devices
+    return list_audio_devices()[1]
 
 
 class _BaseAudioCapture:
@@ -158,33 +160,35 @@ class _BaseAudioCapture:
 
     def _run(self) -> None:
         label = "speaker loopback" if self.loopback else "microphone"
-        p = pyaudio.PyAudio()
+        p = None
         stream = None
         try:
-            device = self._select_device(p)
-            src_rate = int(device["defaultSampleRate"])
-            channels = max(1, int(device["maxInputChannels"]))
-            chunk_frames = int(src_rate * 0.1)
+            with _PORTAUDIO_LOCK:
+                p = pyaudio.PyAudio()
+                device = self._select_device(p)
+                src_rate = int(device["defaultSampleRate"])
+                channels = max(1, int(device["maxInputChannels"]))
+                chunk_frames = int(src_rate * 0.1)
 
-            def callback(in_data, frame_count, time_info, status):
-                if self._stop_event.is_set():
-                    return (None, pyaudio.paComplete)
-                pcm = np.frombuffer(in_data, dtype=np.float32)
-                mono_16k = resample_to_16k_mono(pcm, src_rate, channels)
-                if len(mono_16k) > 0:
-                    _put_bounded(self.audio_queue, mono_16k)
-                return (None, pyaudio.paContinue)
+                def callback(in_data, frame_count, time_info, status):
+                    if self._stop_event.is_set():
+                        return (None, pyaudio.paComplete)
+                    pcm = np.frombuffer(in_data, dtype=np.float32)
+                    mono_16k = resample_to_16k_mono(pcm, src_rate, channels)
+                    if len(mono_16k) > 0:
+                        _put_bounded(self.audio_queue, mono_16k)
+                    return (None, pyaudio.paContinue)
 
-            stream = p.open(
-                format=pyaudio.paFloat32,
-                channels=channels,
-                rate=src_rate,
-                frames_per_buffer=chunk_frames,
-                input=True,
-                input_device_index=device["index"],
-                stream_callback=callback,
-            )
-            stream.start_stream()
+                stream = p.open(
+                    format=pyaudio.paFloat32,
+                    channels=channels,
+                    rate=src_rate,
+                    frames_per_buffer=chunk_frames,
+                    input=True,
+                    input_device_index=device["index"],
+                    stream_callback=callback,
+                )
+                stream.start_stream()
 
             while not self._stop_event.is_set() and stream.is_active():
                 self._stop_event.wait(0.1)
@@ -196,13 +200,15 @@ class _BaseAudioCapture:
             if self.on_status:
                 self.on_status(f"Audio error ({label}): {exc}", "error")
         finally:
-            if stream is not None:
-                try:
-                    stream.stop_stream()
-                    stream.close()
-                except Exception:
-                    pass
-            p.terminate()
+            with _PORTAUDIO_LOCK:
+                if stream is not None:
+                    try:
+                        stream.stop_stream()
+                        stream.close()
+                    except Exception:
+                        pass
+                if p is not None:
+                    p.terminate()
 
 
 class WasapiLoopbackCapture(_BaseAudioCapture):
