@@ -77,8 +77,8 @@ export function OverlayView() {
         <img
           src={xaviIcon}
           alt="Xavi"
-          width={18}
-          height={18}
+          width={20}
+          height={20}
           className="hud-logo"
         />
         {overlayState.isClickThrough ? (
