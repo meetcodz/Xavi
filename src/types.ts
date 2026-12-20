@@ -30,6 +30,14 @@ export interface CopilotAPI {
   toggleOverlayVisibility: () => Promise<boolean>;
   selectDirectory: () => Promise<string | null>;
   importDocument: () => Promise<{ name: string; content: string } | null>;
+  getPathForFile: (file: File) => string;
+  importDroppedPath: (
+    targetPath: string
+  ) => Promise<
+    | { kind: 'folder'; path: string }
+    | { kind: 'file'; name: string; content: string }
+    | null
+  >;
   focusPrepWindow: () => Promise<void>;
   getDisplays: () => Promise<DisplayInfo[]>;
   setDisplay: (displayId: number) => Promise<void>;

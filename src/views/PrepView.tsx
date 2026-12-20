@@ -52,6 +52,7 @@ export function PrepView() {
   const [historyQuery, setHistoryQuery] = useState('');
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [copiedFollowUp, setCopiedFollowUp] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [hasStoredKey, setHasStoredKey] = useState(false);
   const [hudOpacity, setHudOpacity] = useState(() => Number(localStorage.getItem('xavi:hudOpacity') || 0.62));
@@ -149,7 +150,32 @@ export function PrepView() {
 
   const handlePickRepo = async () => {
     const dir = await window.copilotAPI?.selectDirectory();
-    if (dir) setRepoPath(dir);
+    if (dir) {
+      setRepoPath(dir);
+      send({ type: 'index_folder', repoPath: dir });
+    }
+  };
+
+  const handleDropContext = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragOver(false);
+    const files = Array.from(e.dataTransfer.files || []);
+    for (const file of files) {
+      try {
+        const filePath = window.copilotAPI?.getPathForFile(file);
+        if (!filePath) continue;
+        const result = await window.copilotAPI?.importDroppedPath(filePath);
+        if (!result) continue;
+        if (result.kind === 'folder') {
+          setRepoPath(result.path);
+          send({ type: 'index_folder', repoPath: result.path });
+        } else {
+          send({ type: 'import_document', name: result.name, content: result.content });
+        }
+      } catch {
+        // ignore unreadable drop item
+      }
+    }
   };
 
   const handleToggleListening = () => {
@@ -426,10 +452,26 @@ export function PrepView() {
       {/* TAB: CONTEXT */}
       {tab === 'context' && (
         <>
-          <div className="panel">
+          <div
+            className="panel"
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDragOver(true);
+            }}
+            onDragLeave={() => setIsDragOver(false)}
+            onDrop={handleDropContext}
+            style={
+              isDragOver
+                ? { borderColor: '#3b82f6', background: 'rgba(37, 99, 235, 0.12)' }
+                : undefined
+            }
+          >
             <div className="panel-header">
               <span className="panel-title">Meeting Brief &amp; Talking Points</span>
               <div className="row">
+                <button className="btn" onClick={handlePickRepo} disabled={!connected}>
+                  Add Folder
+                </button>
                 <button className="btn" onClick={handleImportDoc} disabled={!connected}>
                   Import File (.md/.txt)
                 </button>
@@ -439,12 +481,14 @@ export function PrepView() {
               </div>
             </div>
             <textarea
-              placeholder="Paste your agenda, talking points, product facts, resume notes, or client background here. Xavi indexes this locally to ground live replies."
+              placeholder="Paste your agenda, talking points, product facts, or drag & drop files/folders from File Explorer here. Xavi indexes everything locally to ground live replies."
               value={contextText}
               onChange={(e) => setContextText(e.target.value)}
               style={{ minHeight: 190 }}
             />
-            <span style={{ fontSize: 12, color: '#94a3b8' }}>{statusLog || 'Ready.'}</span>
+            <span style={{ fontSize: 12, color: '#94a3b8' }}>
+              {statusLog || (repoPath ? `Indexed folder: ${repoPath}` : 'Drag & drop any file or folder here, or click Add Folder.')}
+            </span>
           </div>
 
           <div className="panel">

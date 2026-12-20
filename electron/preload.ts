@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
 export interface OverlayState {
   isClickThrough: boolean;
@@ -34,6 +34,14 @@ contextBridge.exposeInMainWorld('copilotAPI', {
   selectDirectory: (): Promise<string | null> => ipcRenderer.invoke('dialog:select-directory'),
   importDocument: (): Promise<{ name: string; content: string } | null> =>
     ipcRenderer.invoke('dialog:import-document'),
+  getPathForFile: (file: File): string => webUtils.getPathForFile(file),
+  importDroppedPath: (
+    targetPath: string
+  ): Promise<
+    | { kind: 'folder'; path: string }
+    | { kind: 'file'; name: string; content: string }
+    | null
+  > => ipcRenderer.invoke('fs:import-dropped-path', targetPath),
   focusPrepWindow: (): Promise<void> => ipcRenderer.invoke('window:focus-prep'),
   getDisplays: () => ipcRenderer.invoke('overlay:get-displays'),
   setDisplay: (displayId: number) => ipcRenderer.invoke('overlay:set-display', displayId),

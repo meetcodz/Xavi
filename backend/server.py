@@ -533,6 +533,36 @@ def create_app(hub_instance: CopilotHub | None = None) -> FastAPI:
                         {"type": "status_log", "message": "Settings & context saved.", "level": "info"}
                     )
 
+                elif mtype == "index_folder":
+                    folder = str(msg.get("repoPath", "")).strip()
+                    if not folder or not os.path.isdir(folder):
+                        await active_hub.broadcast(
+                            {"type": "status_log", "message": f"Folder not found: {folder}", "level": "error"}
+                        )
+                    else:
+                        active_hub.repo_path = folder
+                        active_hub._save_config()
+                        await active_hub.broadcast(
+                            {"type": "status_log", "message": f"Indexing folder: {os.path.basename(folder)}...", "level": "info"}
+                        )
+                        try:
+                            count = await asyncio.to_thread(
+                                index_repository, active_hub.storage, folder
+                            )
+                            await active_hub.broadcast(active_hub.state_payload())
+                            await active_hub.broadcast(
+                                {
+                                    "type": "status_log",
+                                    "message": f"Indexed {count} context chunks from {os.path.basename(folder)}.",
+                                    "level": "info",
+                                }
+                            )
+                        except Exception as exc:
+                            logger.exception("Folder indexing failed: %s", exc)
+                            await active_hub.broadcast(
+                                {"type": "status_log", "message": f"Indexing failed: {exc}", "level": "error"}
+                            )
+
                 elif mtype == "import_document":
                     name = str(msg.get("name", "document")).strip() or "document"
                     content = str(msg.get("content", ""))

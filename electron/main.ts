@@ -517,28 +517,69 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('dialog:select-directory', async () => {
-    if (!prepWindow) return null;
-    const res = await dialog.showOpenDialog(prepWindow, {
-      properties: ['openDirectory'],
-      title: 'Select Repository or Context Folder',
-    });
-    if (res.canceled || res.filePaths.length === 0) return null;
-    return res.filePaths[0];
+    try {
+      const opts: Electron.OpenDialogOptions = {
+        properties: ['openDirectory'],
+        title: 'Select Repository or Context Folder',
+        defaultPath: app.getPath('home'),
+      };
+      let res: Electron.OpenDialogReturnValue;
+      if (prepWindow && !prepWindow.isDestroyed()) {
+        if (prepWindow.isMinimized()) prepWindow.restore();
+        prepWindow.show();
+        prepWindow.focus();
+        res = await dialog.showOpenDialog(prepWindow, opts);
+      } else {
+        res = await dialog.showOpenDialog(opts);
+      }
+      if (res.canceled || res.filePaths.length === 0) return null;
+      return res.filePaths[0];
+    } catch (err) {
+      console.error('[Dialog] select-directory failed:', err);
+      return null;
+    }
   });
 
   ipcMain.handle('dialog:import-document', async () => {
-    if (!prepWindow) return null;
-    const res = await dialog.showOpenDialog(prepWindow, {
-      properties: ['openFile'],
-      title: 'Import Context Document',
-      filters: [{ name: 'Text & Markdown', extensions: ['md', 'txt', 'diff', 'json', 'yml', 'yaml'] }],
-    });
-    if (res.canceled || res.filePaths.length === 0) return null;
-    const filePath = res.filePaths[0];
     try {
+      const opts: Electron.OpenDialogOptions = {
+        properties: ['openFile'],
+        title: 'Import Context Document',
+        filters: [{ name: 'Text & Markdown', extensions: ['md', 'txt', 'diff', 'json', 'yml', 'yaml'] }],
+      };
+      let res: Electron.OpenDialogReturnValue;
+      if (prepWindow && !prepWindow.isDestroyed()) {
+        if (prepWindow.isMinimized()) prepWindow.restore();
+        prepWindow.show();
+        prepWindow.focus();
+        res = await dialog.showOpenDialog(prepWindow, opts);
+      } else {
+        res = await dialog.showOpenDialog(opts);
+      }
+      if (res.canceled || res.filePaths.length === 0) return null;
+      const filePath = res.filePaths[0];
       const content = fs.readFileSync(filePath, 'utf-8').slice(0, 200_000);
       return { name: path.basename(filePath), content };
-    } catch {
+    } catch (err) {
+      console.error('[Dialog] import-document failed:', err);
+      return null;
+    }
+  });
+
+  ipcMain.handle('fs:import-dropped-path', async (_e, targetPath: string) => {
+    try {
+      if (!targetPath || !fs.existsSync(targetPath)) return null;
+      const stat = fs.statSync(targetPath);
+      if (stat.isDirectory()) {
+        return { kind: 'folder' as const, path: targetPath };
+      }
+      if (stat.isFile()) {
+        const content = fs.readFileSync(targetPath, 'utf-8').slice(0, 200_000);
+        return { kind: 'file' as const, name: path.basename(targetPath), content };
+      }
+      return null;
+    } catch (err) {
+      console.error('[FS] import-dropped-path failed:', err);
       return null;
     }
   });
