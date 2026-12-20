@@ -66,15 +66,16 @@ def chunk_text_lines(
 
 
 def index_repository(storage: XaviStorage, repo_path: str, max_files: int = 350) -> int:
-    """Indexes repository source files into SQLite FTS5 as line-windowed chunks."""
+    """Indexes repository source files into SQLite FTS5 in a single fast transaction."""
     if not repo_path or not os.path.isdir(repo_path):
         return 0
     abs_repo = os.path.abspath(repo_path)
-    storage.clear_source_kind("repo")
-    indexed_chunks = 0
+    batch: list[tuple[str, str, str, list[tuple[str, int, str]]]] = []
     seen_files = 0
 
     for root, dirs, files in os.walk(abs_repo):
+        if seen_files >= max_files:
+            break
         dirs[:] = [d for d in dirs if d not in IGNORE_DIRS and not d.startswith(".")]
         for fname in files:
             if seen_files >= max_files:
@@ -96,10 +97,10 @@ def index_repository(storage: XaviStorage, repo_path: str, max_files: int = 350)
             chunks = chunk_text_lines(rel, content)
             if chunks:
                 src_id = "repo_" + hashlib.sha1(rel.encode("utf-8")).hexdigest()[:12]
-                storage.replace_source_chunks(src_id, rel, "repo", fpath, chunks)
-                indexed_chunks += len(chunks)
+                batch.append((src_id, rel, fpath, chunks))
                 seen_files += 1
-    return indexed_chunks
+
+    return storage.replace_kind_batch("repo", batch)
 
 
 def index_document_text(

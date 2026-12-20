@@ -576,7 +576,10 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $dlg.SelectedPath) {
         stripWin32NonClientFrame(overlayWindow, isClickThrough);
       }
       if (prepWindow && !prepWindow.isDestroyed()) {
+        if (prepWindow.isMinimized()) prepWindow.restore();
+        prepWindow.show();
         prepWindow.focus();
+        prepWindow.webContents.focus();
       }
     }
   });
