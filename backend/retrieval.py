@@ -22,17 +22,114 @@ CODE_EXTS = {
 }
 
 _QUERY_STOPWORDS = {
-    "about", "after", "could", "does", "from", "have", "heavy", "here",
-    "into", "just", "like", "load", "make", "more", "most", "much",
-    "need", "only", "over", "really", "should", "some", "such", "take",
-    "taking", "than", "that", "them", "then", "there", "these", "they",
-    "this", "time", "under", "usage", "used", "using", "very", "want",
-    "were", "what", "when", "where", "which", "while", "will", "with",
-    "work", "worried", "would", "your",
+    "about", "after", "also", "and", "any", "are", "ask", "asking", "back",
+    "been", "before", "being", "between", "both", "but", "can", "come", "could",
+    "define", "did", "does", "doing", "done", "evening", "explain", "for",
+    "from", "get", "getting", "give", "good", "got", "had", "has", "have",
+    "heavy", "hello", "help", "here", "hey", "him", "his", "how", "into", "its",
+    "just", "know", "let", "like", "load", "look", "looking", "made", "make",
+    "many", "may", "mean", "meaning", "means", "meet", "meeting", "might",
+    "more", "morning", "most", "much", "need", "nice", "not", "now", "off",
+    "okay", "one", "only", "other", "our", "out", "over", "please", "really",
+    "right", "said", "say", "saying", "see", "she", "should", "show", "some",
+    "something", "still", "such", "sure", "take", "taking", "talk", "talking",
+    "tell", "than", "thank", "thanks", "that", "the", "their", "them", "then",
+    "there", "these", "they", "thing", "things", "think", "this", "those",
+    "time", "today", "told", "too", "try", "under", "understand", "usage",
+    "use", "used", "using", "very", "want", "was", "way", "well", "were",
+    "what", "whats", "when", "where", "which", "while", "who", "why", "will",
+    "with", "without", "work", "working", "worried", "would", "yeah", "yes",
+    "yet", "you", "your", "youre", "afternoon",
 }
+
+_GENERIC_TECH_TERMS = {
+    "api", "apis", "app", "apps", "backend", "block", "bug", "cache", "client",
+    "clients", "cloud", "code", "config", "container", "data", "database",
+    "docker", "endpoint", "endpoints", "error", "errors", "field", "file",
+    "files", "frontend", "function", "http", "https", "json", "kubernetes",
+    "list", "method", "model", "name", "network", "object", "queue", "request",
+    "response", "rest", "route", "run", "runs", "server", "service", "sql",
+    "state", "status", "string", "sync", "system", "table", "task", "test",
+    "tests", "thread", "token", "type", "user", "users", "value", "version",
+    "webhook", "worker",
+}
+
+_SMALL_TALK_RE = re.compile(
+    r"^(?:"
+    r"(?:hey|hi|hello|yo|hiya|sup)(?:\s+(?:there|everyone|team|folks|all))?"
+    r"|good\s+(?:morning|afternoon|evening|day)(?:\s+(?:everyone|team|all))?"
+    r"|how(?:'s|\s+is|\s+are)\s+(?:you|it|things|everything|your\s+(?:day|week|morning))(?:(?:\s+all)?\s+going|\s+doing|\s+today)*"
+    r"|what(?:'s|\s+is)\s+up"
+    r"|nice\s+to\s+meet\s+you"
+    r"|good\s+to\s+see\s+you"
+    r"|(?:can|do)\s+you\s+hear\s+me"
+    r"|am\s+i\s+audible"
+    r"|is\s+my\s+(?:mic|audio)\s+working"
+    r"|thanks?(?:\s+a\s+lot|\s+so\s+much)?"
+    r"|sounds\s+good|got\s+it|all\s+good"
+    r")(?:[\s,.!?]+(?:"
+    r"how(?:'s|\s+is|\s+are)\s+(?:you|it|things|everything|your\s+(?:day|week))(?:(?:\s+all)?\s+going|\s+doing|\s+today)*"
+    r"|what(?:'s|\s+is)\s+up|thanks?|good\s+to\s+see\s+you|nice\s+to\s+meet\s+you"
+    r"))*$",
+    re.IGNORECASE,
+)
+
+_PROJECT_CUE_RE = re.compile(
+    r"\b(?:"
+    r"pr|prs|cr|crs|pull\s+request|repo|repository|branch|commit|commits|diff|"
+    r"patch|merge|merged|codebase|change|changes|changed|added|updated|removed|"
+    r"fixed|built|implemented|shipped|refactor|refactored|status|progress|"
+    r"blocker|blockers|timeline|deadline|estimate|test|tests|tested|coverage|"
+    r"review|feedback|comment|comments|issue|feature|roadmap|agenda|spec|brief|"
+    r"notes?|slide|screen|this\s+(?:pr|repo|branch|change|fix|feature|bug|code)|"
+    r"the\s+(?:pr|repo|branch|change|diff|patch|fix)|"
+    r"our\s+\w+|your\s+\w+|my\s+\w+|we\s+(?:add|added|build|built|fix|fixed|change|changed|move|moved|do|did|use|used|handle|track|ship|shipped|remove|removed|update|updated|implement|implemented|refactor|refactored)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_GENERIC_DEF_RE = re.compile(
+    r"^(?:"
+    r"(?:can|could|would)\s+you\s+(?:explain|define|describe|tell\s+me)\s+(?:what|how|why)\b"
+    r"|(?:can|could|would)\s+you\s+(?:explain|define)\b"
+    r"|(?:what|whats|what's)\s+(?:is|are|does|do)\b"
+    r"|(?:explain|define)\b"
+    r"|how\s+(?:does|do)\b"
+    r"|(?:what's\s+)?(?:the\s+)?difference\s+between\b"
+    r"|compare\b"
+    r")",
+    re.IGNORECASE,
+)
 
 _PR_NUMBER_RE = re.compile(r"^\d+$")
 _PR_URL_RE = re.compile(r"^https://github\.com/[\w.-]+/[\w.-]+/pull/\d+(?:/.*)?$")
+
+
+def is_small_talk(query: str) -> bool:
+    cleaned = re.sub(r"[\"'`]+", "", query.strip())
+    cleaned = re.sub(r"[.!?]+$", "", cleaned).strip()
+    if not cleaned or len(cleaned) > 80:
+        return False
+    return bool(_SMALL_TALK_RE.match(cleaned))
+
+
+def needs_repo_git_context(query: str) -> bool:
+    return bool(_PROJECT_CUE_RE.search(query))
+
+
+def is_generic_definition_question(query: str) -> bool:
+    return bool(_GENERIC_DEF_RE.match(query.strip()))
+
+
+def has_specific_context_overlap(query: str, context_text: str) -> bool:
+    """True if the query mentions a specific non-generic term present in context_text."""
+    if not context_text.strip():
+        return False
+    terms = [t for t in extract_query_terms(query) if t not in _GENERIC_TECH_TERMS]
+    if not terms:
+        return False
+    ctx_lower = context_text.lower()
+    return any(re.search(rf"\b{re.escape(t)}\b", ctx_lower) for t in terms)
 
 
 def extract_query_terms(query: str) -> list[str]:

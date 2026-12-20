@@ -22,8 +22,13 @@ from audio_capture import (
 from logger import setup_logger
 from retrieval import (
     collect_git_context,
+    extract_query_terms,
+    has_specific_context_overlap,
     index_document_text,
     index_repository,
+    is_generic_definition_question,
+    is_small_talk,
+    needs_repo_git_context,
     retrieve_windowed_code,
 )
 from storage import XaviStorage
@@ -295,28 +300,42 @@ class CopilotHub:
             except Exception as exc:
                 logger.warning("History compression failed: %s", exc)
 
-    async def _build_retrieved_context(self, question: str, mode: str) -> tuple[str, list[str]]:
+    async def _build_retrieved_context(self, question: str, mode: str) -> tuple[str, str, list[str]]:
+        """Returns (brief_context, retrieved_snippets, citations) scoped to query intent."""
         if mode != "context":
-            return ("", [])
-        hits = await asyncio.to_thread(self.storage.search_chunks, question, 4, 4800)
+            return ("", "", [])
+        if is_small_talk(question):
+            return ("", "", [])
+
+        is_project_q = needs_repo_git_context(question)
+        is_generic_q = is_generic_definition_question(question)
+        has_overlap = has_specific_context_overlap(question, self.context)
+        terms = extract_query_terms(question)
+
+        # Pure general concept question ("what is an API?", "explain caching"): skip context injection
+        if is_generic_q and not is_project_q and not has_overlap:
+            return ("", "", [])
+
         citations: list[str] = []
         blocks: list[str] = []
-        if hits:
-            for h in hits:
-                citations.append(h["label"])
-                blocks.append(f"### {h['label']}\n{h['content']}")
-        elif self.repo_path and os.path.isdir(self.repo_path):
-            fallback = await asyncio.to_thread(retrieve_windowed_code, self.repo_path, question)
-            if fallback:
-                blocks.append(fallback)
-                citations.append("repo-match")
+        should_search_chunks = bool(terms) and (is_project_q or has_overlap or len(terms) >= 2)
+        if should_search_chunks:
+            hits = await asyncio.to_thread(self.storage.search_chunks, question, 4, 4800)
+            if hits:
+                for h in hits:
+                    citations.append(h["label"])
+                    blocks.append(f"### {h['label']}\n{h['content']}")
+            elif self.repo_path and os.path.isdir(self.repo_path) and (is_project_q or len(terms) >= 2):
+                fallback = await asyncio.to_thread(retrieve_windowed_code, self.repo_path, question)
+                if fallback:
+                    blocks.append(fallback)
+                    citations.append("repo-match")
 
-        git_ctx = ""
-        if (blocks or not self.context.strip()) and self.repo_path and os.path.isdir(self.repo_path):
+        if is_project_q and self.repo_path and os.path.isdir(self.repo_path):
             git_ctx = (await asyncio.to_thread(collect_git_context, self.repo_path))[:3200]
             if git_ctx:
                 blocks.append(git_ctx)
-        return ("\n\n".join(blocks), citations[:4])
+        return (self.context, "\n\n".join(blocks), citations[:4])
 
     async def trigger_answer(
         self,
@@ -344,23 +363,29 @@ class CopilotHub:
         effective_mode = "fast" if mode == "fast" else ("screen" if mode == "screen" else "context")
 
         async def _run() -> None:
-            retrieved, citations = (
-                ("", [])
+            if effective_mode == "screen":
+                brief_ctx, retrieved, citations = (self.context, "", [])
+            elif effective_mode == "fast":
+                brief_ctx, retrieved, citations = ("", "", [])
+            else:
+                brief_ctx, retrieved, citations = await self._build_retrieved_context(target_q, effective_mode)
+            reported_source = (
+                "screen"
                 if effective_mode == "screen"
-                else await self._build_retrieved_context(target_q, effective_mode)
+                else ("context" if (brief_ctx.strip() or retrieved.strip()) else "general")
             )
             await self.broadcast(
                 {
                     "type": "answer_start",
                     "question": target_q,
-                    "source": effective_mode,
+                    "source": reported_source,
                     "citations": citations,
                 }
             )
             try:
                 async for how, delta in self.ai.stream_answer(
                     target_q,
-                    self.context,
+                    brief_ctx,
                     self.recent_transcripts,
                     self.tone,
                     image_base64=image_base64,

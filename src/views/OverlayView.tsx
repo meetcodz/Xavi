@@ -132,11 +132,15 @@ export function OverlayView() {
                 ? 'Xavi · Context...'
                 : answer.source === 'screen'
                 ? 'Xavi · Screen...'
+                : answer.source === 'general'
+                ? 'Xavi · General...'
                 : 'Thinking...'
               : answer.source === 'context' && smooth.text
               ? 'Xavi · Context'
               : answer.source === 'screen' && smooth.text
               ? 'Xavi · Screen'
+              : answer.source === 'general' && smooth.text
+              ? 'Xavi · General'
               : 'What should I say?'}
           </div>
         </div>

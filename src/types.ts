@@ -69,7 +69,7 @@ export interface AnswerState {
   howToSay: string;
   whatToSay: string;
   isStreaming: boolean;
-  source: 'fast' | 'context' | 'screen';
+  source: 'fast' | 'context' | 'screen' | 'general';
   citations: string[];
 }
 

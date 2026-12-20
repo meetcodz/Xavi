@@ -19,8 +19,39 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def _fts_query(raw: str) -> str:
+_FTS_STOPWORDS = {
+    "am", "an", "and", "any", "are", "as", "at", "be", "been", "being", "but",
+    "by", "can", "could", "did", "do", "does", "doing", "done", "explain",
+    "for", "from", "get", "getting", "give", "good", "got", "had", "has",
+    "have", "he", "hello", "help", "her", "here", "hey", "him", "his", "how",
+    "if", "in", "into", "is", "it", "its", "just", "know", "let", "like",
+    "look", "made", "make", "many", "may", "me", "mean", "meaning", "means",
+    "meet", "meeting", "might", "more", "most", "much", "my", "need", "nice",
+    "no", "not", "now", "of", "off", "ok", "okay", "on", "one", "only", "or",
+    "other", "our", "out", "over", "please", "really", "right", "said", "say",
+    "see", "she", "should", "show", "so", "some", "something", "still", "such",
+    "sure", "take", "talk", "tell", "than", "thank", "thanks", "that", "the",
+    "their", "them", "then", "there", "these", "they", "thing", "think", "this",
+    "those", "time", "to", "today", "too", "try", "up", "us", "use", "used",
+    "using", "very", "want", "was", "way", "we", "well", "were", "what", "whats",
+    "when", "where", "which", "while", "who", "why", "will", "with", "would",
+    "yeah", "yes", "yet", "you", "your", "youre",
+}
+
+_TECH_2CHAR_TERMS = {
+    "ai", "cd", "ci", "cr", "db", "gc", "go", "id", "io", "ip", "js", "ml",
+    "os", "pr", "ts", "ui", "ux", "ws",
+}
+
+
+def _fts_query(raw: str, *, drop_stopwords: bool = False) -> str:
     tokens = re.findall(r"[a-zA-Z0-9_]{2,}", raw)
+    if drop_stopwords:
+        tokens = [
+            t for t in tokens
+            if t.lower() not in _FTS_STOPWORDS
+            and (len(t) >= 3 or t.lower() in _TECH_2CHAR_TERMS)
+        ]
     if not tokens:
         return ""
     return " OR ".join(f'"{t}"*' for t in tokens[:10])
@@ -291,7 +322,7 @@ class XaviStorage:
     def search_chunks(
         self, query: str, limit: int = 4, max_chars: int = 5000
     ) -> list[dict[str, Any]]:
-        fts = _fts_query(query)
+        fts = _fts_query(query, drop_stopwords=True)
         if not fts:
             return []
         with self._lock, self._connect() as conn:

@@ -218,6 +218,8 @@ export function useCopilotSocket() {
                     ? 'context'
                     : msg.source === 'screen'
                     ? 'screen'
+                    : msg.source === 'general'
+                    ? 'general'
                     : 'fast',
                 citations: Array.isArray(msg.citations) ? msg.citations : [],
               });

@@ -26,7 +26,11 @@ from audio_capture import (
 from retrieval import (
     chunk_text_lines,
     fetch_github_pr,
+    has_specific_context_overlap,
     index_document_text,
+    is_generic_definition_question,
+    is_small_talk,
+    needs_repo_git_context,
     retrieve_windowed_code,
 )
 from server import CopilotHub, create_app
@@ -164,6 +168,76 @@ class TestStorageAndChunking(unittest.TestCase):
             hits = store.search_chunks("redis cluster memory")
             self.assertEqual(len(hits), 1)
             self.assertIn("redis", hits[0]["content"].lower())
+            # Pure filler/small-talk query must not match unrelated chunks via stopwords
+            self.assertEqual(store.search_chunks("Hey how are you doing today?"), [])
+
+    def test_intent_gating_separates_general_and_context_questions(self):
+        self.assertTrue(is_small_talk("Hey, how are you?"))
+        self.assertTrue(is_small_talk("Good morning everyone!"))
+        self.assertFalse(is_small_talk("Hey, how are you? What changed in the PR?"))
+
+        self.assertFalse(needs_repo_git_context("can you explain what is API meet?"))
+        self.assertTrue(needs_repo_git_context("What changed in your PR?"))
+        self.assertTrue(needs_repo_git_context("Why did we add observed generations?"))
+
+        self.assertTrue(is_generic_definition_question("can you explain what is API meet?"))
+        brief = "Added reconciliation block to recurring run API with observed generation."
+        self.assertFalse(has_specific_context_overlap("can you explain what is API meet?", brief))
+        self.assertTrue(has_specific_context_overlap("what is observed generation?", brief))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = XaviStorage(
+                db_path=os.path.join(tmp, "xavi.db"),
+                config_path=os.path.join(tmp, "config.json"),
+            )
+            index_document_text(
+                store,
+                "recurring_run_api.md",
+                "The recurring run API tracks reconciliation state via observed generation.",
+            )
+            hub = CopilotHub(storage=store, ws_token="secret-token")
+            hub.context = brief
+
+            ctx, snippets, _ = asyncio.run(hub._build_retrieved_context("Hey, how are you?", "context"))
+            self.assertEqual(ctx, "")
+            self.assertEqual(snippets, "")
+
+            ctx, snippets, _ = asyncio.run(
+                hub._build_retrieved_context("can you explain what is API meet?", "context")
+            )
+            self.assertEqual(ctx, "")
+            self.assertEqual(snippets, "")
+
+            ctx, snippets, _ = asyncio.run(
+                hub._build_retrieved_context("What is observed generation?", "context")
+            )
+            self.assertEqual(ctx, brief)
+            self.assertIn("observed generation", snippets.lower())
+
+            ctx, snippets, _ = asyncio.run(
+                hub._build_retrieved_context("Explain what the API does in our PR", "context")
+            )
+            self.assertEqual(ctx, brief)
+            self.assertIn("reconciliation", snippets.lower())
+
+    def test_stream_answer_omits_notes_section_when_empty(self):
+        captured: list[str] = []
+
+        class _CapturingProvider(_FakeProvider):
+            async def stream_chat(self, system_prompt, user_prompt, **kwargs):
+                captured.append(system_prompt)
+                yield "HOW_TO_SAY: Simple.\nWHAT_TO_SAY: An API lets two apps talk."
+
+        engine = MeetingAIEngine(api_key="")
+        engine.gemini = _CapturingProvider([])
+
+        async def run():
+            async for _ in engine.stream_answer("What is an API?", "", [], "conversational"):
+                pass
+
+        asyncio.run(run())
+        self.assertEqual(len(captured), 1)
+        self.assertNotIn("OPTIONAL REFERENCE NOTES", captured[0])
 
 
 class TestEngineParsingAndHub(unittest.TestCase):
