@@ -2,9 +2,11 @@
 
 import asyncio
 import base64
+import json
 import os
 import re
 import subprocess
+import urllib.request
 from typing import AsyncGenerator
 
 try:
@@ -239,9 +241,50 @@ def fetch_github_pr(pr_ref: str, repo_path: str = "") -> str:
 class MeetingAIEngine:
     def __init__(self) -> None:
         self.api_key = os.getenv("GEMINI_API_KEY", "").strip()
+        self.provider = os.getenv("AI_PROVIDER", "gemini").strip().lower()
+        self.ollama_url = os.getenv("OLLAMA_URL", "http://localhost:11434").rstrip("/")
+        self.ollama_model = os.getenv("OLLAMA_MODEL", "llama3.2").strip()
         self._client = genai.Client(api_key=self.api_key) if (genai and self.api_key) else None
         self._ag_agent: "Agent | None" = None
         self._ag_workspace: str = ""
+
+    def list_ollama_models(self) -> list[str]:
+        """Returns locally installed Ollama model names if Ollama is running."""
+        try:
+            with urllib.request.urlopen(f"{self.ollama_url}/api/tags", timeout=1.5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                return [m.get("name", "") for m in data.get("models", []) if m.get("name")]
+        except Exception:
+            return []
+
+    async def _stream_ollama(
+        self, system_prompt: str, user_prompt: str
+    ) -> AsyncGenerator[str, None]:
+        """Streams response chunks from a local Ollama server."""
+        payload = json.dumps({
+            "model": self.ollama_model,
+            "stream": False,
+            "options": {"temperature": 0.6},
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }).encode("utf-8")
+
+        def _call() -> str:
+            req = urllib.request.Request(
+                f"{self.ollama_url}/api/chat",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                return (data.get("message") or {}).get("content", "")
+
+        text = await asyncio.to_thread(_call)
+        if text:
+            yield text
 
     @property
     def has_key(self) -> bool:
@@ -335,9 +378,10 @@ class MeetingAIEngine:
         profile: str = "general",
         concise: bool = False,
     ) -> AsyncGenerator[tuple[str | None, str | None], None]:
-        """Streams (how_to_say, what_to_say_delta) using Gemini Flash (<1-2s), optionally with screen image."""
-        if not self._client:
-            yield ("Set GEMINI_API_KEY in backend/.env", "Missing GEMINI_API_KEY.")
+        """Streams (how_to_say, what_to_say_delta) using Gemini Flash or local Ollama."""
+        use_ollama = self.provider == "ollama" and not image_base64
+        if not use_ollama and not self._client:
+            yield ("Set GEMINI_API_KEY in backend/.env or switch to Ollama.", "Missing GEMINI_API_KEY.")
             return
 
         tone_desc = TONE_INSTRUCTIONS.get(tone, TONE_INSTRUCTIONS["conversational"])
@@ -390,22 +434,29 @@ class MeetingAIEngine:
             except Exception:
                 contents = user_prompt
 
-        stream = await self._client.aio.models.generate_content_stream(
-            model="gemini-2.5-flash",
-            contents=contents,
-            config=types.GenerateContentConfig(
-                system_instruction=system_prompt,
-                temperature=0.6,
-                thinking_config=types.ThinkingConfig(thinking_budget=256),
-            ),
-        )
+        async def _iter_chunks() -> AsyncGenerator[str, None]:
+            if use_ollama:
+                async for piece in self._stream_ollama(system_prompt, user_prompt):
+                    yield piece
+                return
+            stream = await self._client.aio.models.generate_content_stream(
+                model="gemini-2.5-flash",
+                contents=contents,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_prompt,
+                    temperature=0.6,
+                    thinking_config=types.ThinkingConfig(thinking_budget=256),
+                ),
+            )
+            async for chunk in stream:
+                if chunk.text:
+                    yield chunk.text
 
         buffer = ""
         sent_how = False
         in_what = False
 
-        async for chunk in stream:
-            text = chunk.text or ""
+        async for text in _iter_chunks():
             if not text:
                 continue
 

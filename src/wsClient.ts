@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { AnswerMode, AnswerState, MeetingProfile, TonePreset, TranscriptLine } from './types';
+import { AIProvider, AnswerMode, AnswerState, MeetingProfile, TonePreset, TranscriptLine } from './types';
 
 const WS_URL = 'ws://127.0.0.1:8765/ws';
 
@@ -16,6 +16,9 @@ export interface BackendState {
   repoPath: string;
   tone: TonePreset;
   profile: MeetingProfile;
+  provider: AIProvider;
+  ollamaModel: string;
+  ollamaModels: string[];
   defaultMode: AnswerMode;
   includeMic: boolean;
   skipFiller: boolean;
@@ -36,6 +39,9 @@ export function useCopilotSocket() {
     repoPath: '',
     tone: 'conversational',
     profile: 'general',
+    provider: 'gemini',
+    ollamaModel: 'llama3.2',
+    ollamaModels: [],
     defaultMode: 'antigravity',
     includeMic: false,
     skipFiller: true,
@@ -94,6 +100,9 @@ export function useCopilotSocket() {
                 repoPath: msg.repoPath || '',
                 tone: msg.tone || 'conversational',
                 profile: msg.profile || 'general',
+                provider: msg.provider === 'ollama' ? 'ollama' : 'gemini',
+                ollamaModel: msg.ollamaModel || 'llama3.2',
+                ollamaModels: Array.isArray(msg.ollamaModels) ? msg.ollamaModels : [],
                 defaultMode: msg.defaultMode === 'fast' ? 'fast' : 'antigravity',
                 includeMic: Boolean(msg.includeMic),
                 skipFiller: msg.skipFiller !== undefined ? Boolean(msg.skipFiller) : true,

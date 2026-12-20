@@ -141,18 +141,22 @@ class TestWebSocketIntegration(unittest.TestCase):
             self.assertEqual(init["type"], "state")
             self.assertIn("profile", init)
             self.assertIn("audioDevices", init)
+            self.assertIn("provider", init)
+            self.assertIn("ollamaModels", init)
 
             ws.send_json({
                 "type": "set_context",
                 "context": "Testing Xavi WebSocket flow.",
                 "tone": "confident",
                 "profile": "client",
+                "provider": "gemini",
                 "repoPath": "",
             })
             updated = ws.receive_json()
             self.assertEqual(updated["type"], "state")
             self.assertEqual(updated["profile"], "client")
             self.assertEqual(updated["tone"], "confident")
+            self.assertEqual(updated["provider"], "gemini")
 
 
 if __name__ == "__main__":

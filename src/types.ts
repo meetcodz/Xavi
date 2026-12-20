@@ -26,6 +26,7 @@ export interface CopilotAPI {
   onTriggerAnswer: (cb: () => void) => () => void;
   onDeepAsk: (cb: () => void) => () => void;
   onScreenAsk: (cb: () => void) => () => void;
+  onReset: (cb: () => void) => () => void;
 }
 
 declare global {
@@ -64,3 +65,4 @@ export type MeetingProfile =
   | 'interview';
 
 export type AnswerMode = 'antigravity' | 'fast';
+export type AIProvider = 'gemini' | 'ollama';

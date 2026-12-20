@@ -319,6 +319,29 @@ function registerShortcuts() {
     overlayWindow?.webContents.send('hotkey:screen-ask');
     prepWindow?.webContents.send('hotkey:screen-ask');
   });
+
+  // Cancel active reply & reset overlay
+  globalShortcut.register('CommandOrControl+Shift+R', () => {
+    overlayWindow?.webContents.send('hotkey:reset');
+    prepWindow?.webContents.send('hotkey:reset');
+  });
+
+  // Nudge overlay position without unlocking or dragging
+  const nudgeOverlay = (dx: number, dy: number) => {
+    if (!overlayWindow || overlayWindow.isDestroyed()) return;
+    const [x, y] = overlayWindow.getPosition();
+    const display = screen.getDisplayMatching(overlayWindow.getBounds());
+    const { x: ax, y: ay, width: aw, height: ah } = display.workArea;
+    const bounds = overlayWindow.getBounds();
+    const nextX = Math.max(ax, Math.min(ax + aw - bounds.width, x + dx));
+    const nextY = Math.max(ay, Math.min(ay + ah - bounds.height, y + dy));
+    overlayWindow.setPosition(nextX, nextY);
+    stripWin32NonClientFrame(overlayWindow, isClickThrough);
+  };
+  globalShortcut.register('CommandOrControl+Shift+Left', () => nudgeOverlay(-48, 0));
+  globalShortcut.register('CommandOrControl+Shift+Right', () => nudgeOverlay(48, 0));
+  globalShortcut.register('CommandOrControl+Shift+Up', () => nudgeOverlay(0, -48));
+  globalShortcut.register('CommandOrControl+Shift+Down', () => nudgeOverlay(0, 48));
 }
 
 app.whenReady().then(() => {

@@ -38,4 +38,9 @@ contextBridge.exposeInMainWorld('copilotAPI', {
     ipcRenderer.on('hotkey:screen-ask', listener);
     return () => ipcRenderer.removeListener('hotkey:screen-ask', listener);
   },
+  onReset: (cb: () => void) => {
+    const listener = () => cb();
+    ipcRenderer.on('hotkey:reset', listener);
+    return () => ipcRenderer.removeListener('hotkey:reset', listener);
+  },
 });

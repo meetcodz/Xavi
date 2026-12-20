@@ -87,6 +87,10 @@ class CopilotHub:
             self.repo_path = data.get("repoPath", "")
             self.tone = data.get("tone", "conversational")
             self.profile = data.get("profile", "general")
+            if data.get("provider") in ("gemini", "ollama"):
+                self.ai.provider = data["provider"]
+            if data.get("ollamaModel"):
+                self.ai.ollama_model = data["ollamaModel"]
             if data.get("defaultMode") in ("fast", "antigravity"):
                 self.default_mode = data["defaultMode"]
             self.include_mic = bool(data.get("includeMic", False))
@@ -105,6 +109,8 @@ class CopilotHub:
                         "repoPath": self.repo_path,
                         "tone": self.tone,
                         "profile": self.profile,
+                        "provider": self.ai.provider,
+                        "ollamaModel": self.ai.ollama_model,
                         "defaultMode": self.default_mode,
                         "includeMic": self.include_mic,
                         "skipFiller": self.skip_filler,
@@ -139,6 +145,9 @@ class CopilotHub:
             "repoPath": self.repo_path,
             "tone": self.tone,
             "profile": self.profile,
+            "provider": self.ai.provider,
+            "ollamaModel": self.ai.ollama_model,
+            "ollamaModels": self.ai.list_ollama_models(),
             "defaultMode": self.default_mode,
             "includeMic": self.include_mic,
             "skipFiller": self.skip_filler,
@@ -339,6 +348,10 @@ async def websocket_endpoint(ws: WebSocket):
                 hub.repo_path = msg.get("repoPath", "")
                 if msg.get("defaultMode") in ("fast", "antigravity"):
                     hub.default_mode = msg["defaultMode"]
+                if msg.get("provider") in ("gemini", "ollama"):
+                    hub.ai.provider = msg["provider"]
+                if msg.get("ollamaModel"):
+                    hub.ai.ollama_model = str(msg["ollamaModel"]).strip()
                 if "includeMic" in msg:
                     hub.include_mic = bool(msg["includeMic"])
                 if "skipFiller" in msg:
@@ -422,6 +435,8 @@ async def websocket_endpoint(ws: WebSocket):
                 )
 
             elif mtype == "clear_transcript":
+                if hub.active_answer_task and not hub.active_answer_task.done():
+                    hub.active_answer_task.cancel()
                 hub.recent_transcripts.clear()
                 hub.full_transcript.clear()
                 hub.running_summary = ""

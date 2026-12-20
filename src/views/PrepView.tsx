@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AnswerMode, DisplayInfo, MeetingProfile, OverlayState, TonePreset } from '../types';
+import { AIProvider, AnswerMode, DisplayInfo, MeetingProfile, OverlayState, TonePreset } from '../types';
 import { useCopilotSocket } from '../wsClient';
 import { useSmoothText } from '../useSmoothText';
 
@@ -23,6 +23,8 @@ export function PrepView() {
   const [contextText, setContextText] = useState('');
   const [tone, setTone] = useState<TonePreset>('conversational');
   const [profile, setProfile] = useState<MeetingProfile>('general');
+  const [provider, setProvider] = useState<AIProvider>('gemini');
+  const [ollamaModel, setOllamaModel] = useState('llama3.2');
   const [defaultMode, setDefaultMode] = useState<AnswerMode>('antigravity');
   const [includeMic, setIncludeMic] = useState(false);
   const [skipFiller, setSkipFiller] = useState(true);
@@ -53,6 +55,8 @@ export function PrepView() {
     }
     setTone(backendState.tone);
     setProfile(backendState.profile);
+    setProvider(backendState.provider);
+    setOllamaModel(backendState.ollamaModel);
     setDefaultMode(backendState.defaultMode);
     setIncludeMic(backendState.includeMic);
     setSkipFiller(backendState.skipFiller);
@@ -106,6 +110,8 @@ export function PrepView() {
       context: contextText,
       tone,
       profile,
+      provider,
+      ollamaModel,
       repoPath,
       defaultMode,
       includeMic,
@@ -218,6 +224,30 @@ export function PrepView() {
             <option value="antigravity">Engine: Code + PR Aware</option>
             <option value="fast">Engine: Fast General (&lt;1s)</option>
           </select>
+          <select
+            value={provider}
+            onChange={(e) => setProvider(e.target.value as AIProvider)}
+            aria-label="AI Provider"
+          >
+            <option value="gemini">AI: Gemini Flash (Cloud)</option>
+            <option value="ollama">AI: Ollama (Local / Offline)</option>
+          </select>
+          {provider === 'ollama' && (
+            <input
+              type="text"
+              style={{ width: 150 }}
+              list="ollama-models-list"
+              value={ollamaModel}
+              onChange={(e) => setOllamaModel(e.target.value)}
+              placeholder="llama3.2"
+              aria-label="Ollama Model"
+            />
+          )}
+          <datalist id="ollama-models-list">
+            {backendState.ollamaModels.map((m) => (
+              <option key={m} value={m} />
+            ))}
+          </datalist>
           <select
             value={profile}
             onChange={(e) => setProfile(e.target.value as MeetingProfile)}
@@ -413,6 +443,8 @@ export function PrepView() {
           <div><kbd>Ctrl+Shift+Space</kbd> Fast reply</div>
           <div><kbd>Ctrl+Shift+D</kbd> Code + PR reply</div>
           <div><kbd>Ctrl+Shift+S</kbd> Screen-aware reply</div>
+          <div><kbd>Ctrl+Shift+R</kbd> Cancel &amp; reset</div>
+          <div><kbd>Ctrl+Shift+Arrows</kbd> Nudge overlay</div>
         </div>
       </div>
 

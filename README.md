@@ -107,6 +107,8 @@ Outputs the NSIS installer with the Xavi application icon to `release/`.
 | `Ctrl + Shift + Space` | Generate fast reply from latest transcript |
 | `Ctrl + Shift + D` | Deep context-aware reply from latest transcript |
 | `Ctrl + Shift + S` | Screen-aware reply (captures shared screen + question) |
+| `Ctrl + Shift + R` | Cancel active reply & reset overlay/transcript |
+| `Ctrl + Shift + Arrow Keys` | Nudge overlay position without unlocking |
 
 ---
 

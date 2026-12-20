@@ -26,11 +26,15 @@ export function OverlayView() {
       const imageBase64 = await window.copilotAPI?.captureScreenBase64();
       send({ type: 'trigger_answer', mode: 'screen', imageBase64 });
     });
+    const unsubReset = window.copilotAPI?.onReset(() => {
+      send({ type: 'clear_transcript' });
+    });
     return () => {
       unsubState?.();
       unsubTrigger?.();
       unsubDeep?.();
       unsubScreen?.();
+      unsubReset?.();
     };
   }, [send]);
 
