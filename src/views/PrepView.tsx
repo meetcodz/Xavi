@@ -513,6 +513,9 @@ export function PrepView() {
               value={repoPath}
               onChange={(e) => setRepoPath(e.target.value)}
             />
+            {statusLog && (
+              <span style={{ fontSize: 12, color: '#94a3b8' }}>{statusLog}</span>
+            )}
             <div className="row">
               <input
                 type="text"

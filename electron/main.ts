@@ -47,7 +47,7 @@ function getWin32Api(): Win32Api | null {
 }
 
 function stripWin32NonClientFrame(win: BrowserWindow, clickThrough = isClickThrough) {
-  if (process.platform !== 'win32' || win.isDestroyed()) return;
+  if (process.platform !== 'win32' || win.isDestroyed() || isDialogOpen) return;
   const api = getWin32Api();
   if (!api) return;
   try {
@@ -85,6 +85,7 @@ let isQuitting = false;
 let isClickThrough = true;
 let isContentProtected = true;
 let isPrepProtected = false;
+let isDialogOpen = false;
 let selectedDisplayId: number | null = null;
 
 const wsToken = crypto.randomBytes(32).toString('base64url');
@@ -517,45 +518,82 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('dialog:select-directory', async () => {
+    if (isDialogOpen) return null;
+    isDialogOpen = true;
     try {
+      if (process.platform === 'win32') {
+        const psScript = `
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.Application]::EnableVisualStyles()
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+$dlg.Description = 'Select Repository or Context Folder'
+$dlg.ShowNewFolderButton = $false
+$res = $dlg.ShowDialog($owner)
+$owner.Dispose()
+if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $dlg.SelectedPath) {
+  [Console]::Out.Write($dlg.SelectedPath)
+}
+`;
+        const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+        const selectedPath = await new Promise<string | null>((resolve) => {
+          const child = spawn(
+            'powershell',
+            ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', encoded],
+            { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
+          );
+          let out = '';
+          child.stdout?.on('data', (d) => { out += d.toString('utf8'); });
+          child.on('error', (err) => {
+            console.error('[Dialog] FolderBrowserDialog spawn error:', err);
+            resolve(null);
+          });
+          child.on('close', () => {
+            const trimmed = out.trim();
+            resolve(trimmed || null);
+          });
+        });
+        return selectedPath;
+      }
+
       const opts: Electron.OpenDialogOptions = {
         properties: ['openDirectory'],
         title: 'Select Repository or Context Folder',
-        defaultPath: app.getPath('home'),
       };
-      let res: Electron.OpenDialogReturnValue;
-      if (prepWindow && !prepWindow.isDestroyed()) {
-        if (prepWindow.isMinimized()) prepWindow.restore();
-        prepWindow.show();
-        prepWindow.focus();
-        res = await dialog.showOpenDialog(prepWindow, opts);
-      } else {
-        res = await dialog.showOpenDialog(opts);
-      }
+      const res =
+        prepWindow && !prepWindow.isDestroyed()
+          ? await dialog.showOpenDialog(prepWindow, opts)
+          : await dialog.showOpenDialog(opts);
       if (res.canceled || res.filePaths.length === 0) return null;
       return res.filePaths[0];
     } catch (err) {
       console.error('[Dialog] select-directory failed:', err);
       return null;
+    } finally {
+      isDialogOpen = false;
+      if (overlayWindow && !overlayWindow.isDestroyed()) {
+        stripWin32NonClientFrame(overlayWindow, isClickThrough);
+      }
+      if (prepWindow && !prepWindow.isDestroyed()) {
+        prepWindow.focus();
+      }
     }
   });
 
   ipcMain.handle('dialog:import-document', async () => {
+    if (isDialogOpen) return null;
+    isDialogOpen = true;
     try {
       const opts: Electron.OpenDialogOptions = {
         properties: ['openFile'],
         title: 'Import Context Document',
         filters: [{ name: 'Text & Markdown', extensions: ['md', 'txt', 'diff', 'json', 'yml', 'yaml'] }],
       };
-      let res: Electron.OpenDialogReturnValue;
-      if (prepWindow && !prepWindow.isDestroyed()) {
-        if (prepWindow.isMinimized()) prepWindow.restore();
-        prepWindow.show();
-        prepWindow.focus();
-        res = await dialog.showOpenDialog(prepWindow, opts);
-      } else {
-        res = await dialog.showOpenDialog(opts);
-      }
+      const res =
+        prepWindow && !prepWindow.isDestroyed()
+          ? await dialog.showOpenDialog(prepWindow, opts)
+          : await dialog.showOpenDialog(opts);
       if (res.canceled || res.filePaths.length === 0) return null;
       const filePath = res.filePaths[0];
       const content = fs.readFileSync(filePath, 'utf-8').slice(0, 200_000);
@@ -563,6 +601,11 @@ app.whenReady().then(() => {
     } catch (err) {
       console.error('[Dialog] import-document failed:', err);
       return null;
+    } finally {
+      isDialogOpen = false;
+      if (overlayWindow && !overlayWindow.isDestroyed()) {
+        stripWin32NonClientFrame(overlayWindow, isClickThrough);
+      }
     }
   });
 
