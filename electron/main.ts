@@ -315,7 +315,7 @@ function createPrepWindow() {
     minHeight: 560,
     title: 'Xavi — AI Meeting Assistant',
     icon: getIconPath(),
-    backgroundColor: '#090d16',
+    backgroundColor: '#0e0e10',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,

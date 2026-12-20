@@ -215,33 +215,29 @@ export function PrepView() {
 
   return (
     <div className="prep-root">
+      <div className="prep-container">
       {/* Header */}
       <div className="prep-header">
-        <div className="prep-title" style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+        <div className="prep-brand prep-title">
           <img
             src={xaviIcon}
             alt="Xavi logo"
-            width={38}
-            height={38}
-            style={{
-              borderRadius: 10,
-              background: 'rgba(255, 255, 255, 0.94)',
-              padding: 4,
-              objectFit: 'contain',
-            }}
+            className="prep-logo"
           />
           <div>
             <h1>Xavi</h1>
-            <p>Real-time AI meeting assistant — invisible overlay, live notes &amp; context-aware replies.</p>
+            <p>Real-time AI meeting assistant — private overlay, live notes &amp; context-aware replies.</p>
           </div>
         </div>
         <div className="row">
           <span className={`status-pill ${connected ? 'connected' : ''}`}>
+            <span className="status-dot" />
             {connected ? 'Connected' : 'Connecting...'}
           </span>
           <span className={`status-pill ${backendState.aiReady ? 'ready' : ''}`}>
+            <span className="status-dot" />
             {backendState.provider === 'ollama'
-              ? `Ollama (${backendState.ollamaModel})`
+              ? `Ollama · ${backendState.ollamaModel}`
               : backendState.hasGeminiKey
               ? 'Gemini Ready'
               : 'Add API Key'}
@@ -277,35 +273,23 @@ export function PrepView() {
             <div className="panel-header">
               <input
                 type="text"
-                style={{ flex: 1, maxWidth: 340 }}
+                className="flex-input"
+                style={{ maxWidth: 340 }}
                 placeholder="Meeting title (e.g. Weekly Sync, Client Demo)"
                 value={meetingTitle}
                 onChange={(e) => setMeetingTitle(e.target.value)}
               />
               <div className="row">
                 {backendState.isListening && (
-                  <div
-                    title="Live audio signal"
-                    style={{
-                      width: 58,
-                      height: 8,
-                      borderRadius: 999,
-                      background: '#1e293b',
-                      overflow: 'hidden',
-                    }}
-                  >
+                  <div className="signal-meter" title="Live audio signal">
                     <div
-                      style={{
-                        width: `${Math.round(audioLevel * 100)}%`,
-                        height: '100%',
-                        background: '#22c55e',
-                        transition: 'width 120ms linear',
-                      }}
+                      className="signal-meter-fill"
+                      style={{ width: `${Math.round(audioLevel * 100)}%` }}
                     />
                   </div>
                 )}
                 <button
-                  className={`btn ${backendState.isListening ? 'btn-danger' : 'btn-success'}`}
+                  className={`btn ${backendState.isListening ? 'btn-danger' : 'btn-live'}`}
                   onClick={handleToggleListening}
                   disabled={!connected}
                 >
@@ -321,10 +305,10 @@ export function PrepView() {
               </div>
             </div>
 
-            <div className="row">
+            <div className="row-nowrap">
               <input
                 type="text"
-                style={{ flex: 1 }}
+                className="flex-input"
                 placeholder="Ask Xavi or simulate a question from the meeting..."
                 value={testQuestion}
                 onChange={(e) => setTestQuestion(e.target.value)}
@@ -350,8 +334,8 @@ export function PrepView() {
 
             {(smooth.text || smooth.isRevealing) && (
               <div className="preview-box">
-                <div style={{ fontSize: 11, color: '#93c5fd', fontWeight: 600 }}>
-                  {smooth.isRevealing ? `Streaming (${answer.source})...` : `Reply (${answer.source})`}
+                <div className="preview-meta">
+                  {smooth.isRevealing ? `Streaming (${answer.source})...` : `Reply · ${answer.source}`}
                   {answer.howToSay ? ` — ${answer.howToSay}` : ''}
                 </div>
                 <div>
@@ -363,13 +347,13 @@ export function PrepView() {
 
             <div className="transcript-log">
               {transcripts.length === 0 ? (
-                <span>Live transcript will appear here once listening starts.</span>
+                <span className="helper-text">Live transcript will appear here once listening starts.</span>
               ) : (
                 transcripts.map((t) => (
                   <div key={t.id}>
-                    <strong style={{ color: t.speaker === 'You' ? '#60a5fa' : '#cbd5e1' }}>
+                    <span className={t.speaker === 'You' ? 'speaker-you' : 'speaker-them'}>
                       {t.speaker || 'Them'}:
-                    </strong>{' '}
+                    </span>{' '}
                     {t.text}
                   </div>
                 ))
@@ -428,7 +412,7 @@ export function PrepView() {
             {followUpDraft && (
               <div className="preview-box">
                 <div className="panel-header">
-                  <span style={{ fontSize: 11.5, color: '#93c5fd', fontWeight: 600 }}>
+                  <span className="preview-meta">
                     Follow-Up Message Draft
                   </span>
                   <button
@@ -453,18 +437,13 @@ export function PrepView() {
       {tab === 'context' && (
         <>
           <div
-            className="panel"
+            className={`panel ${isDragOver ? 'drag-over' : ''}`}
             onDragOver={(e) => {
               e.preventDefault();
               setIsDragOver(true);
             }}
             onDragLeave={() => setIsDragOver(false)}
             onDrop={handleDropContext}
-            style={
-              isDragOver
-                ? { borderColor: '#3b82f6', background: 'rgba(37, 99, 235, 0.12)' }
-                : undefined
-            }
           >
             <div className="panel-header">
               <span className="panel-title">Meeting Brief &amp; Talking Points</span>
@@ -486,7 +465,7 @@ export function PrepView() {
               onChange={(e) => setContextText(e.target.value)}
               style={{ minHeight: 190 }}
             />
-            <span style={{ fontSize: 12, color: '#94a3b8' }}>
+            <span className="helper-text">
               {statusLog || (repoPath ? `Indexed folder: ${repoPath}` : 'Drag & drop any file or folder here, or click Add Folder.')}
             </span>
           </div>
@@ -514,12 +493,12 @@ export function PrepView() {
               onChange={(e) => setRepoPath(e.target.value)}
             />
             {statusLog && (
-              <span style={{ fontSize: 12, color: '#94a3b8' }}>{statusLog}</span>
+              <span className="helper-text">{statusLog}</span>
             )}
-            <div className="row">
+            <div className="row-nowrap">
               <input
                 type="text"
-                style={{ flex: 1 }}
+                className="flex-input"
                 placeholder="Optional GitHub PR # or URL (via gh CLI)"
                 value={prRef}
                 onChange={(e) => setPrRef(e.target.value)}
@@ -551,7 +530,7 @@ export function PrepView() {
           </div>
 
           {meetings.length === 0 ? (
-            <div style={{ fontSize: 13, color: '#94a3b8' }}>
+            <div className="helper-text">
               No saved meetings found. Start listening in the Live tab to automatically archive calls.
             </div>
           ) : (
@@ -563,8 +542,8 @@ export function PrepView() {
                   onClick={() => send({ type: 'get_meeting', meetingId: m.id })}
                 >
                   <div>
-                    <div style={{ fontSize: 13.5, fontWeight: 600, color: '#f1f5f9' }}>{m.title}</div>
-                    <div style={{ fontSize: 11.5, color: '#94a3b8' }}>
+                    <div className="history-title">{m.title}</div>
+                    <div className="history-meta">
                       {new Date(m.started_at).toLocaleString()} · {m.profile} · {m.turn_count} turns
                       {m.has_summary ? ' · Summary saved' : ''}
                     </div>
@@ -585,7 +564,7 @@ export function PrepView() {
           )}
 
           {selectedMeeting && (
-            <div className="preview-box" style={{ marginTop: 8 }}>
+            <div className="preview-box" style={{ marginTop: 4 }}>
               <div className="panel-header">
                 <strong>{selectedMeeting.title}</strong>
                 {selectedMeeting.summary_md && (
@@ -600,15 +579,15 @@ export function PrepView() {
               {selectedMeeting.summary_md ? (
                 <div style={{ whiteSpace: 'pre-wrap' }}>{selectedMeeting.summary_md}</div>
               ) : (
-                <div style={{ color: '#94a3b8', fontSize: 12 }}>No summary saved for this call yet.</div>
+                <div className="helper-text">No summary saved for this call yet.</div>
               )}
               {selectedMeeting.utterances.length > 0 && (
-                <div className="transcript-log" style={{ marginTop: 8 }}>
+                <div className="transcript-log" style={{ marginTop: 4 }}>
                   {selectedMeeting.utterances.map((u) => (
                     <div key={u.id}>
-                      <strong style={{ color: u.speaker === 'You' ? '#60a5fa' : '#cbd5e1' }}>
+                      <span className={u.speaker === 'You' ? 'speaker-you' : 'speaker-them'}>
                         {u.speaker}:
-                      </strong>{' '}
+                      </span>{' '}
                       {u.text}
                     </div>
                   ))}
@@ -629,7 +608,7 @@ export function PrepView() {
                 Save Settings
               </button>
             </div>
-            <div className="row">
+            <div className="settings-grid">
               <label className="field-label">
                 Provider
                 <select value={provider} onChange={(e) => setProvider(e.target.value as AIProvider)}>
@@ -717,12 +696,12 @@ export function PrepView() {
               </button>
             </div>
 
-            <div className="row" style={{ gap: 16 }}>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+            <div className="row" style={{ gap: 18 }}>
+              <label className="check-label">
                 <input type="checkbox" checked={skipFiller} onChange={(e) => setSkipFiller(e.target.checked)} />
                 Skip filler (&quot;yeah&quot;, &quot;got it&quot;)
               </label>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+              <label className="check-label">
                 <input type="checkbox" checked={includeMic} onChange={(e) => setIncludeMic(e.target.checked)} />
                 Include my mic
               </label>
@@ -770,9 +749,9 @@ export function PrepView() {
               )}
             </div>
 
-            <div className="row" style={{ gap: 20 }}>
+            <div className="row" style={{ gap: 24 }}>
               <label className="field-label">
-                Overlay Opacity ({Math.round(hudOpacity * 100)}%)
+                <span className="tabular">Overlay Opacity · {Math.round(hudOpacity * 100)}%</span>
                 <input
                   type="range"
                   min={0.35}
@@ -783,7 +762,7 @@ export function PrepView() {
                 />
               </label>
               <label className="field-label">
-                Overlay Font Size ({hudFontSize}px)
+                <span className="tabular">Overlay Font Size · {hudFontSize}px</span>
                 <input
                   type="range"
                   min={12}
@@ -822,6 +801,7 @@ export function PrepView() {
           </div>
         </>
       )}
+      </div>
     </div>
   );
 }
