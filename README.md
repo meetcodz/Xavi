@@ -182,9 +182,3 @@ Xavi/
 - [ ] **Calendar & Auto-Join Briefs** — Automatically load meeting context when a scheduled call begins
 - [ ] **Pre-Whisper Voice Activity Gating** — Lightweight `silero-vad` ONNX filtering for lower idle CPU usage
 - [ ] **Self-Contained Sidecar Bundle** — One-click Windows installer without requiring a separate Python environment
-
----
-
-<p align="center">
-  <img src="assets/xavi-logo.png" alt="Xavi" width="160" />
-</p>
