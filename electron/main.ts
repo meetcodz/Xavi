@@ -110,24 +110,69 @@ if (!gotLock) {
   });
 }
 
-function getSecretPath(): string {
-  return path.join(app.getPath('userData'), 'gemini-key.enc');
+interface HotkeyMap {
+  toggleOverlay: string;
+  toggleLock: string;
+  fastReply: string;
+  contextReply: string;
+  screenReply: string;
+  reset: string;
 }
 
-function readStoredGeminiKey(): string {
+const DEFAULT_HOTKEYS: HotkeyMap = {
+  toggleOverlay: 'CommandOrControl+Shift+H',
+  toggleLock: 'CommandOrControl+Shift+L',
+  fastReply: 'CommandOrControl+Shift+Space',
+  contextReply: 'CommandOrControl+Shift+D',
+  screenReply: 'CommandOrControl+Shift+S',
+  reset: 'CommandOrControl+Shift+R',
+};
+
+let activeHotkeys: HotkeyMap = { ...DEFAULT_HOTKEYS };
+
+function getSecretPath(name: 'gemini-key.enc' | 'openai-key.enc' = 'gemini-key.enc'): string {
+  return path.join(app.getPath('userData'), name);
+}
+
+function getHotkeysPath(): string {
+  return path.join(app.getPath('userData'), 'hotkeys.json');
+}
+
+function loadStoredHotkeys(): HotkeyMap {
   try {
-    const p = getSecretPath();
+    const p = getHotkeysPath();
+    if (!fs.existsSync(p)) return { ...DEFAULT_HOTKEYS };
+    const parsed = JSON.parse(fs.readFileSync(p, 'utf-8'));
+    return { ...DEFAULT_HOTKEYS, ...(parsed && typeof parsed === 'object' ? parsed : {}) };
+  } catch {
+    return { ...DEFAULT_HOTKEYS };
+  }
+}
+
+function saveStoredHotkeys(map: HotkeyMap): void {
+  try {
+    const p = getHotkeysPath();
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, JSON.stringify(map, null, 2));
+  } catch (err) {
+    console.warn('[Hotkeys] Failed to save hotkeys:', err);
+  }
+}
+
+function readStoredSecret(name: 'gemini-key.enc' | 'openai-key.enc'): string {
+  try {
+    const p = getSecretPath(name);
     if (!fs.existsSync(p) || !safeStorage.isEncryptionAvailable()) return '';
     return safeStorage.decryptString(fs.readFileSync(p)).trim();
   } catch (err) {
-    console.warn('[Secrets] Failed to read encrypted key:', err);
+    console.warn(`[Secrets] Failed to read ${name}:`, err);
     return '';
   }
 }
 
-function writeStoredGeminiKey(key: string): boolean {
+function writeStoredSecret(name: 'gemini-key.enc' | 'openai-key.enc', key: string): boolean {
   try {
-    const p = getSecretPath();
+    const p = getSecretPath(name);
     if (!key.trim()) {
       if (fs.existsSync(p)) fs.unlinkSync(p);
       return true;
@@ -137,7 +182,7 @@ function writeStoredGeminiKey(key: string): boolean {
     fs.writeFileSync(p, safeStorage.encryptString(key.trim()));
     return true;
   } catch (err) {
-    console.warn('[Secrets] Failed to save encrypted key:', err);
+    console.warn(`[Secrets] Failed to save ${name}:`, err);
     return false;
   }
 }
@@ -179,13 +224,15 @@ function startPythonSidecar() {
     return;
   }
 
-  const storedKey = readStoredGeminiKey();
+  const storedGeminiKey = readStoredSecret('gemini-key.enc');
+  const storedOpenaiKey = readStoredSecret('openai-key.enc');
   const childEnv: NodeJS.ProcessEnv = {
     ...process.env,
     XAVI_WS_TOKEN: wsToken,
     XAVI_DATA_DIR: app.getPath('userData'),
     XAVI_PORT: '0',
-    ...(storedKey ? { GEMINI_API_KEY: storedKey } : {}),
+    ...(storedGeminiKey ? { GEMINI_API_KEY: storedGeminiKey } : {}),
+    ...(storedOpenaiKey ? { OPENAI_COMPAT_API_KEY: storedOpenaiKey } : {}),
   };
 
   pythonProc = spawn(pythonExec, [serverScript, '--host', '127.0.0.1', '--port', '0'], {
@@ -401,8 +448,21 @@ function broadcastState() {
   overlayWindow?.webContents.send('overlay:state', state);
 }
 
-function registerShortcuts() {
-  globalShortcut.register('CommandOrControl+Shift+H', () => {
+function registerShortcuts(map: HotkeyMap = activeHotkeys): string[] {
+  globalShortcut.unregisterAll();
+  const failed: string[] = [];
+
+  const tryRegister = (label: string, accel: string, handler: () => void) => {
+    try {
+      if (!accel || !globalShortcut.register(accel, handler)) {
+        failed.push(label);
+      }
+    } catch {
+      failed.push(label);
+    }
+  };
+
+  tryRegister('toggleOverlay', map.toggleOverlay, () => {
     if (!overlayWindow) return;
     if (overlayWindow.isVisible()) {
       overlayWindow.hide();
@@ -412,7 +472,7 @@ function registerShortcuts() {
     }
   });
 
-  globalShortcut.register('CommandOrControl+Shift+L', () => {
+  tryRegister('toggleLock', map.toggleLock, () => {
     if (!overlayWindow) return;
     isClickThrough = !isClickThrough;
     overlayWindow.setIgnoreMouseEvents(isClickThrough);
@@ -420,22 +480,22 @@ function registerShortcuts() {
     broadcastState();
   });
 
-  globalShortcut.register('CommandOrControl+Shift+Space', () => {
+  tryRegister('fastReply', map.fastReply, () => {
     overlayWindow?.webContents.send('hotkey:trigger-answer');
     prepWindow?.webContents.send('hotkey:trigger-answer');
   });
 
-  globalShortcut.register('CommandOrControl+Shift+D', () => {
+  tryRegister('contextReply', map.contextReply, () => {
     overlayWindow?.webContents.send('hotkey:deep-ask');
     prepWindow?.webContents.send('hotkey:deep-ask');
   });
 
-  globalShortcut.register('CommandOrControl+Shift+S', () => {
+  tryRegister('screenReply', map.screenReply, () => {
     overlayWindow?.webContents.send('hotkey:screen-ask');
     prepWindow?.webContents.send('hotkey:screen-ask');
   });
 
-  globalShortcut.register('CommandOrControl+Shift+R', () => {
+  tryRegister('reset', map.reset, () => {
     overlayWindow?.webContents.send('hotkey:reset');
     prepWindow?.webContents.send('hotkey:reset');
   });
@@ -451,10 +511,11 @@ function registerShortcuts() {
     overlayWindow.setPosition(nextX, nextY);
     stripWin32NonClientFrame(overlayWindow, isClickThrough);
   };
-  globalShortcut.register('CommandOrControl+Shift+Left', () => nudgeOverlay(-48, 0));
-  globalShortcut.register('CommandOrControl+Shift+Right', () => nudgeOverlay(48, 0));
-  globalShortcut.register('CommandOrControl+Shift+Up', () => nudgeOverlay(0, -48));
-  globalShortcut.register('CommandOrControl+Shift+Down', () => nudgeOverlay(0, 48));
+  tryRegister('nudgeLeft', 'CommandOrControl+Shift+Left', () => nudgeOverlay(-48, 0));
+  tryRegister('nudgeRight', 'CommandOrControl+Shift+Right', () => nudgeOverlay(48, 0));
+  tryRegister('nudgeUp', 'CommandOrControl+Shift+Up', () => nudgeOverlay(0, -48));
+  tryRegister('nudgeDown', 'CommandOrControl+Shift+Down', () => nudgeOverlay(0, 48));
+  return failed;
 }
 
 app.whenReady().then(() => {
@@ -463,20 +524,88 @@ app.whenReady().then(() => {
     app.setAppUserModelId('com.xavi.meetingcopilot');
   }
   Menu.setApplicationMenu(null);
+  activeHotkeys = loadStoredHotkeys();
   startPythonSidecar();
   createPrepWindow();
   createOverlayWindow();
   createTray();
-  registerShortcuts();
+  registerShortcuts(activeHotkeys);
 
   ipcMain.handle('sidecar:get-endpoint', () =>
     sidecarPort ? { port: sidecarPort, token: wsToken } : null
   );
 
-  ipcMain.handle('secrets:has-gemini-key', () => Boolean(readStoredGeminiKey()));
+  ipcMain.handle('secrets:has-gemini-key', () => Boolean(readStoredSecret('gemini-key.enc')));
   ipcMain.handle('secrets:set-gemini-key', (_e, key: string) => {
-    const ok = writeStoredGeminiKey(key);
+    const ok = writeStoredSecret('gemini-key.enc', key);
     return { ok };
+  });
+
+  ipcMain.handle('secrets:has-openai-key', () => Boolean(readStoredSecret('openai-key.enc')));
+  ipcMain.handle('secrets:set-openai-key', (_e, key: string) => {
+    const ok = writeStoredSecret('openai-key.enc', key);
+    return { ok };
+  });
+
+  ipcMain.handle('hotkeys:get', () => activeHotkeys);
+  ipcMain.handle('hotkeys:set', (_e, partial: Partial<HotkeyMap>) => {
+    const next: HotkeyMap = { ...activeHotkeys, ...partial };
+    const failed = registerShortcuts(next);
+    if (failed.length === 0) {
+      activeHotkeys = next;
+      saveStoredHotkeys(activeHotkeys);
+      return { ok: true, hotkeys: activeHotkeys, failed: [] };
+    }
+    // Revert cleanly if an accelerator was invalid or already taken
+    registerShortcuts(activeHotkeys);
+    return { ok: false, hotkeys: activeHotkeys, failed };
+  });
+  ipcMain.handle('hotkeys:reset', () => {
+    activeHotkeys = { ...DEFAULT_HOTKEYS };
+    registerShortcuts(activeHotkeys);
+    saveStoredHotkeys(activeHotkeys);
+    return { ok: true, hotkeys: activeHotkeys };
+  });
+
+  ipcMain.handle('meeting:check-active', async () => {
+    if (process.platform !== 'win32') return { detected: false, app: '', title: '' };
+    const ps = `
+$hits = Get-Process | Where-Object { $_.MainWindowTitle -ne '' } | Select-Object -Property ProcessName, MainWindowTitle
+foreach ($p in $hits) {
+  $n = $p.ProcessName.ToLower()
+  $t = $p.MainWindowTitle
+  if ($n -match 'zoom|ms-teams|teams|webex') { [Console]::Out.Write("$($p.ProcessName)|||$t"); break }
+  if ($t -match 'Google Meet|Meet - |Zoom Meeting|Microsoft Teams|Webex') { [Console]::Out.Write("$($p.ProcessName)|||$t"); break }
+}
+`;
+    const encoded = Buffer.from(ps, 'utf16le').toString('base64');
+    return new Promise((resolve) => {
+      const child = spawn(
+        'powershell',
+        ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+        { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
+      );
+      let out = '';
+      const timer = setTimeout(() => {
+        child.kill();
+        resolve({ detected: false, app: '', title: '' });
+      }, 3500);
+      child.stdout?.on('data', (d) => { out += d.toString('utf8'); });
+      child.on('error', () => {
+        clearTimeout(timer);
+        resolve({ detected: false, app: '', title: '' });
+      });
+      child.on('close', () => {
+        clearTimeout(timer);
+        const trimmed = out.trim();
+        if (!trimmed || !trimmed.includes('|||')) {
+          resolve({ detected: false, app: '', title: '' });
+          return;
+        }
+        const [appName, title] = trimmed.split('|||', 2);
+        resolve({ detected: true, app: appName, title: title || appName });
+      });
+    });
   });
 
   ipcMain.handle('overlay:get-state', () => ({
@@ -599,7 +728,41 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $dlg.SelectedPath) {
       const opts: Electron.OpenDialogOptions = {
         properties: ['openFile'],
         title: 'Import Context Document',
-        filters: [{ name: 'Text & Markdown', extensions: ['md', 'txt', 'diff', 'json', 'yml', 'yaml'] }],
+        filters: [
+          { name: 'Documents & Text', extensions: ['md', 'txt', 'pdf', 'docx', 'diff', 'json', 'yml', 'yaml'] },
+        ],
+      };
+      const res =
+        prepWindow && !prepWindow.isDestroyed()
+          ? await dialog.showOpenDialog(prepWindow, opts)
+          : await dialog.showOpenDialog(opts);
+      if (res.canceled || res.filePaths.length === 0) return null;
+      const filePath = res.filePaths[0];
+      const ext = path.extname(filePath).toLowerCase();
+      if (ext === '.pdf' || ext === '.docx') {
+        return { name: path.basename(filePath), content: '', filePath };
+      }
+      const content = fs.readFileSync(filePath, 'utf-8').slice(0, 200_000);
+      return { name: path.basename(filePath), content, filePath };
+    } catch (err) {
+      console.error('[Dialog] import-document failed:', err);
+      return null;
+    } finally {
+      isDialogOpen = false;
+      if (overlayWindow && !overlayWindow.isDestroyed()) {
+        stripWin32NonClientFrame(overlayWindow, isClickThrough);
+      }
+    }
+  });
+
+  ipcMain.handle('dialog:import-calendar', async () => {
+    if (isDialogOpen) return null;
+    isDialogOpen = true;
+    try {
+      const opts: Electron.OpenDialogOptions = {
+        properties: ['openFile'],
+        title: 'Import Calendar Invite (.ics)',
+        filters: [{ name: 'Calendar Files', extensions: ['ics'] }],
       };
       const res =
         prepWindow && !prepWindow.isDestroyed()
@@ -610,7 +773,7 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $dlg.SelectedPath) {
       const content = fs.readFileSync(filePath, 'utf-8').slice(0, 200_000);
       return { name: path.basename(filePath), content };
     } catch (err) {
-      console.error('[Dialog] import-document failed:', err);
+      console.error('[Dialog] import-calendar failed:', err);
       return null;
     } finally {
       isDialogOpen = false;
@@ -628,8 +791,12 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $dlg.SelectedPath) {
         return { kind: 'folder' as const, path: targetPath };
       }
       if (stat.isFile()) {
+        const ext = path.extname(targetPath).toLowerCase();
+        if (ext === '.pdf' || ext === '.docx') {
+          return { kind: 'file' as const, name: path.basename(targetPath), content: '', filePath: targetPath };
+        }
         const content = fs.readFileSync(targetPath, 'utf-8').slice(0, 200_000);
-        return { kind: 'file' as const, name: path.basename(targetPath), content };
+        return { kind: 'file' as const, name: path.basename(targetPath), content, filePath: targetPath };
       }
       return null;
     } catch (err) {

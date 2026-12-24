@@ -22,6 +22,9 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
         run: npm ci
 
+      - name: Run frontend unit tests (Vitest)
+        run: npm test
+
       - name: Typecheck & build frontend + Electron
         run: npm run build
 
@@ -34,3 +37,6 @@ jobs:
 
       - name: Run isolated backend test suite
         run: python -m unittest discover -s backend/tests -v
+
+      - name: Run offline prompt & intent eval suite
+        run: python backend/tests/eval_prompts.py

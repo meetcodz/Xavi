@@ -1,10 +1,19 @@
-"""Windowed context & code retrieval with heading/line-aware chunking + safe gh CLI."""
+"""Windowed context & code retrieval with heading/line-aware chunking, PDF/DOCX/URL/ICS ingestion + safe gh CLI."""
 
 import hashlib
+import io
+import ipaddress
 import json
 import os
 import re
+import socket
 import subprocess
+import urllib.parse
+import xml.etree.ElementTree as ET
+import zipfile
+from html.parser import HTMLParser
+
+import httpx
 
 from logger import setup_logger
 from storage import XaviStorage
@@ -381,3 +390,170 @@ def fetch_github_pr(pr_ref: str, repo_path: str = "") -> str:
         if r_lines:
             parts.append("Reviews:\n" + "\n".join(r_lines))
     return "\n\n".join(parts)
+
+
+class _VisibleHTMLText(HTMLParser):
+    _SKIP_TAGS = {"script", "style", "noscript", "svg", "head"}
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._skip_depth = 0
+        self.parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        t = tag.lower()
+        if t in self._SKIP_TAGS:
+            self._skip_depth += 1
+        elif t in ("p", "div", "br", "li", "h1", "h2", "h3", "h4", "tr"):
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() in self._SKIP_TAGS and self._skip_depth > 0:
+            self._skip_depth -= 1
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth == 0:
+            text = data.strip()
+            if text:
+                self.parts.append(text + " ")
+
+
+def extract_text_from_pdf_bytes(data: bytes, max_chars: int = 200_000) -> str:
+    """Extracts readable text from a PDF byte buffer using pure-Python pypdf."""
+    try:
+        from pypdf import PdfReader
+    except ImportError as exc:
+        raise RuntimeError("pypdf is not installed. Run: pip install pypdf") from exc
+
+    reader = PdfReader(io.BytesIO(data))
+    pages: list[str] = []
+    total = 0
+    for idx, page in enumerate(reader.pages):
+        txt = (page.extract_text() or "").strip()
+        if not txt:
+            continue
+        block = f"[Page {idx + 1}]\n{txt}"
+        pages.append(block)
+        total += len(block)
+        if total >= max_chars:
+            break
+    return "\n\n".join(pages)[:max_chars]
+
+
+def extract_text_from_docx_bytes(data: bytes, max_chars: int = 200_000) -> str:
+    """Extracts paragraphs cleanly from a DOCX archive using stdlib zipfile + XML."""
+    w_ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    paragraphs: list[str] = []
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        if "word/document.xml" not in zf.namelist():
+            raise ValueError("Invalid DOCX file: missing word/document.xml")
+        xml_bytes = zf.read("word/document.xml")
+    root = ET.fromstring(xml_bytes)
+    for para in root.iter(f"{w_ns}p"):
+        runs = [t.text for t in para.iter(f"{w_ns}t") if t.text]
+        line = "".join(runs).strip()
+        if line:
+            paragraphs.append(line)
+    return "\n".join(paragraphs)[:max_chars]
+
+
+def extract_document_text(file_path: str, max_chars: int = 200_000) -> tuple[str, str]:
+    """Reads .pdf, .docx, or plain-text file safely and returns (basename, text)."""
+    if not file_path or not os.path.isfile(file_path):
+        raise ValueError("File does not exist.")
+    if os.path.getsize(file_path) > 25 * 1024 * 1024:
+        raise ValueError("File exceeds 25 MB limit.")
+    name = os.path.basename(file_path)
+    ext = os.path.splitext(name)[1].lower()
+    if ext == ".pdf":
+        with open(file_path, "rb") as f:
+            return (name, extract_text_from_pdf_bytes(f.read(), max_chars=max_chars))
+    if ext == ".docx":
+        with open(file_path, "rb") as f:
+            return (name, extract_text_from_docx_bytes(f.read(), max_chars=max_chars))
+    with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+        return (name, f.read(max_chars))
+
+
+def _validate_public_http_url(url: str) -> str:
+    parsed = urllib.parse.urlparse(url.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("Only public http:// or https:// URLs are allowed.")
+    host = parsed.hostname
+    if host.lower() in ("localhost", "127.0.0.1", "::1"):
+        raise ValueError("Private/local URLs are blocked for security.")
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80))
+    except socket.gaierror as exc:
+        raise ValueError(f"Could not resolve hostname: {host}") from exc
+    for info in infos:
+        ip_str = info[4][0]
+        ip = ipaddress.ip_address(ip_str)
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        ):
+            raise ValueError("URL resolves to a private or reserved IP address.")
+    return parsed.geturl()
+
+
+def fetch_url_text(url: str, max_chars: int = 80_000) -> tuple[str, str]:
+    """Fetches a public web page safely (SSRF-guarded) and extracts visible text."""
+    current = _validate_public_http_url(url)
+    with httpx.Client(timeout=8.0, follow_redirects=False, headers={"User-Agent": "Xavi-Meeting-Assistant/0.2"}) as client:
+        for _ in range(3):
+            resp = client.get(current)
+            if resp.status_code in (301, 302, 303, 307, 308) and resp.headers.get("location"):
+                next_url = urllib.parse.urljoin(current, resp.headers["location"])
+                current = _validate_public_http_url(next_url)
+                continue
+            resp.raise_for_status()
+            ctype = (resp.headers.get("content-type") or "").lower()
+            raw = resp.content[:1_000_000]
+            if "application/pdf" in ctype:
+                return (current, extract_text_from_pdf_bytes(raw, max_chars=max_chars))
+            text = raw.decode(resp.encoding or "utf-8", errors="replace")
+            if "html" in ctype or "<html" in text[:400].lower():
+                parser = _VisibleHTMLText()
+                parser.feed(text)
+                cleaned = re.sub(r"\n{3,}", "\n\n", "".join(parser.parts)).strip()
+                return (current, cleaned[:max_chars])
+            return (current, text[:max_chars])
+    raise ValueError("Too many redirects while fetching URL.")
+
+
+def parse_ics_events(ics_text: str, limit: int = 20) -> list[dict[str, str]]:
+    """Parses basic VEVENT entries from an .ics calendar file using pure stdlib."""
+    # Unfold RFC 5545 folded lines
+    unfolded = re.sub(r"\r?\n[ \t]", "", ics_text)
+    events: list[dict[str, str]] = []
+    current: dict[str, str] | None = None
+    for line in unfolded.splitlines():
+        if line.strip() == "BEGIN:VEVENT":
+            current = {}
+            continue
+        if line.strip() == "END:VEVENT" and current is not None:
+            if current.get("summary"):
+                events.append(current)
+                if len(events) >= limit:
+                    break
+            current = None
+            continue
+        if current is None or ":" not in line:
+            continue
+        key_part, val = line.split(":", 1)
+        key = key_part.split(";", 1)[0].strip().upper()
+        val_clean = val.replace("\\n", "\n").replace("\\,", ",").replace("\\;", ";").strip()
+        if key == "SUMMARY":
+            current["summary"] = val_clean
+        elif key == "DESCRIPTION":
+            current["description"] = val_clean[:4000]
+        elif key == "DTSTART":
+            current["start"] = val_clean
+        elif key == "LOCATION":
+            current["location"] = val_clean
+    return events

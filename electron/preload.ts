@@ -12,6 +12,15 @@ export interface SidecarEndpoint {
   token: string;
 }
 
+export interface HotkeyMap {
+  toggleOverlay: string;
+  toggleLock: string;
+  fastReply: string;
+  contextReply: string;
+  screenReply: string;
+  reset: string;
+}
+
 contextBridge.exposeInMainWorld('copilotAPI', {
   getSidecarEndpoint: (): Promise<SidecarEndpoint | null> =>
     ipcRenderer.invoke('sidecar:get-endpoint'),
@@ -23,6 +32,16 @@ contextBridge.exposeInMainWorld('copilotAPI', {
   hasStoredGeminiKey: (): Promise<boolean> => ipcRenderer.invoke('secrets:has-gemini-key'),
   setStoredGeminiKey: (key: string): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('secrets:set-gemini-key', key),
+  hasStoredOpenaiKey: (): Promise<boolean> => ipcRenderer.invoke('secrets:has-openai-key'),
+  setStoredOpenaiKey: (key: string): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('secrets:set-openai-key', key),
+  getHotkeys: (): Promise<HotkeyMap> => ipcRenderer.invoke('hotkeys:get'),
+  setHotkeys: (map: Partial<HotkeyMap>): Promise<{ ok: boolean; hotkeys: HotkeyMap; failed?: string[] }> =>
+    ipcRenderer.invoke('hotkeys:set', map),
+  resetHotkeys: (): Promise<{ ok: boolean; hotkeys: HotkeyMap }> =>
+    ipcRenderer.invoke('hotkeys:reset'),
+  checkActiveMeeting: (): Promise<{ detected: boolean; app: string; title: string }> =>
+    ipcRenderer.invoke('meeting:check-active'),
   getOverlayState: (): Promise<OverlayState> => ipcRenderer.invoke('overlay:get-state'),
   setClickThrough: (enabled: boolean) => ipcRenderer.invoke('overlay:set-click-through', enabled),
   setContentProtection: (enabled: boolean) =>
@@ -32,14 +51,16 @@ contextBridge.exposeInMainWorld('copilotAPI', {
   toggleOverlayVisibility: (): Promise<boolean> =>
     ipcRenderer.invoke('overlay:toggle-visibility'),
   selectDirectory: (): Promise<string | null> => ipcRenderer.invoke('dialog:select-directory'),
-  importDocument: (): Promise<{ name: string; content: string } | null> =>
+  importDocument: (): Promise<{ name: string; content: string; filePath?: string } | null> =>
     ipcRenderer.invoke('dialog:import-document'),
+  importCalendar: (): Promise<{ name: string; content: string } | null> =>
+    ipcRenderer.invoke('dialog:import-calendar'),
   getPathForFile: (file: File): string => webUtils.getPathForFile(file),
   importDroppedPath: (
     targetPath: string
   ): Promise<
     | { kind: 'folder'; path: string }
-    | { kind: 'file'; name: string; content: string }
+    | { kind: 'file'; name: string; content: string; filePath?: string }
     | null
   > => ipcRenderer.invoke('fs:import-dropped-path', targetPath),
   focusPrepWindow: (): Promise<void> => ipcRenderer.invoke('window:focus-prep'),

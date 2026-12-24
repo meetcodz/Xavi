@@ -1,4 +1,4 @@
-"""Xavi authenticated FastAPI + WebSocket sidecar (ephemeral port, SQLite FTS5 vault, unified LLM)."""
+"""Xavi Sidecar Server: Authenticated ephemeral loopback FastAPI + WebSocket hub."""
 
 import argparse
 import asyncio
@@ -6,8 +6,8 @@ import hmac
 import json
 import os
 import queue
+import time
 from contextlib import asynccontextmanager
-from typing import Set
 
 import uvicorn
 from dotenv import load_dotenv
@@ -22,13 +22,16 @@ from audio_capture import (
 from logger import setup_logger
 from retrieval import (
     collect_git_context,
+    extract_document_text,
     extract_query_terms,
+    fetch_url_text,
     has_specific_context_overlap,
     index_document_text,
     index_repository,
     is_generic_definition_question,
     is_small_talk,
     needs_repo_git_context,
+    parse_ics_events,
     retrieve_windowed_code,
 )
 from storage import XaviStorage
@@ -40,19 +43,19 @@ from stt_engine import (
     is_question_or_prompt,
 )
 
-BASE_DIR = os.path.dirname(__file__)
-load_dotenv(os.path.join(BASE_DIR, ".env"))
+load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 logger = setup_logger("xavi.server")
 
 ALLOWED_ORIGINS = {
-    "",
-    "null",
     "http://localhost:5173",
     "http://127.0.0.1:5173",
+    "null",  # Electron file:// origin
 }
 
 
 class CopilotHub:
+    """Owns meeting session state, audio/STT threads, storage vault, hybrid retrieval, and WS fan-out."""
+
     def __init__(
         self,
         storage: XaviStorage | None = None,
@@ -60,88 +63,102 @@ class CopilotHub:
         ws_token: str | None = None,
     ) -> None:
         self.storage = storage or XaviStorage()
-        self.ws_token = ws_token if ws_token is not None else os.getenv("XAVI_WS_TOKEN", "").strip()
-        self.clients: Set[WebSocket] = set()
-        self.loop: asyncio.AbstractEventLoop | None = None
-        self.speaker_queue: queue.Queue = queue.Queue(maxsize=200)
-        self.mic_queue: queue.Queue = queue.Queue(maxsize=200)
-        self.model_holder = SharedWhisperHolder()
-
         cfg = self.storage.load_config()
-        api_key = os.getenv("GEMINI_API_KEY", "").strip() or str(cfg.get("_devKey", "")).strip()
+
+        self.ws_token = (
+            os.getenv("XAVI_WS_TOKEN", "") if ws_token is None else ws_token
+        ).strip()
+
+        self.clients: set[WebSocket] = set()
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.speaker_queue: "queue.Queue" = queue.Queue(maxsize=200)
+        self.mic_queue: "queue.Queue" = queue.Queue(maxsize=200)
+
         self.ai = ai or MeetingAIEngine(
-            api_key=api_key,
-            provider=str(cfg.get("provider", os.getenv("AI_PROVIDER", "gemini"))),
-            ollama_url=str(cfg.get("ollamaUrl", os.getenv("OLLAMA_URL", "http://localhost:11434"))),
-            ollama_model=str(cfg.get("ollamaModel", os.getenv("OLLAMA_MODEL", "llama3.2"))),
+            api_key=os.getenv("GEMINI_API_KEY", ""),
+            provider=str(cfg.get("provider", "gemini")),
+            ollama_url=str(cfg.get("ollamaUrl", "http://localhost:11434")),
+            ollama_model=str(cfg.get("ollamaModel", "llama3.2")),
+            openai_base_url=str(cfg.get("openaiBaseUrl", "https://api.groq.com/openai/v1")),
+            openai_api_key=os.getenv("OPENAI_COMPAT_API_KEY", ""),
+            openai_model=str(cfg.get("openaiModel", "llama-3.3-70b-versatile")),
         )
 
-        self.is_listening = False
-        self.meeting_id: str | None = None
-        self.meeting_title = ""
-        self.context = str(cfg.get("context", ""))
-        self.repo_path = str(cfg.get("repoPath", ""))
-        self.tone = str(cfg.get("tone", "conversational"))
-        self.profile = str(cfg.get("profile", "general"))
-        self.default_mode = str(cfg.get("defaultMode", "context"))
-        if self.default_mode not in ("context", "fast"):
-            self.default_mode = "context"
-        self.auto_trigger_mode = str(cfg.get("autoTriggerMode", "questions"))
-        if self.auto_trigger_mode not in ("questions", "always", "manual"):
-            self.auto_trigger_mode = "questions"
-        self.include_mic = bool(cfg.get("includeMic", False))
-        self.skip_filler = bool(cfg.get("skipFiller", True))
+        self.context: str = str(cfg.get("context", ""))
+        self.repo_path: str = str(cfg.get("repoPath", ""))
+        self.tone: str = str(cfg.get("tone", "conversational"))
+        self.profile: str = str(cfg.get("profile", "general"))
+        self.default_mode: str = str(cfg.get("defaultMode", "context"))
+        self.auto_trigger_mode: str = str(cfg.get("autoTriggerMode", "questions"))
+        self.include_mic: bool = bool(cfg.get("includeMic", False))
+        self.skip_filler: bool = bool(cfg.get("skipFiller", True))
+        self.use_silero_vad: bool = bool(cfg.get("useSileroVad", True))
+        self.use_hybrid_embeddings: bool = bool(cfg.get("useHybridEmbeddings", False))
+        self.whisper_model: str = str(cfg.get("whisperModel", os.getenv("WHISPER_MODEL", "base.en")))
+        self.whisper_language: str = str(cfg.get("whisperLanguage", "en"))
         self.speaker_device_index: int | None = cfg.get("speakerDeviceIndex")
         self.mic_device_index: int | None = cfg.get("micDeviceIndex")
 
+        self.meeting_id: str | None = None
+        self.meeting_title: str = ""
         self.recent_transcripts: list[str] = []
         self.full_transcript: list[str] = []
-        self.last_them_text = ""
-        self.running_summary = ""
-        self.meeting_summary = ""
-        self.follow_up_draft = ""
+        self.last_them_text: str = ""
+        self.running_summary: str = ""
+        self.live_insights: str = ""
+        self.meeting_summary: str = ""
+        self.follow_up_draft: str = ""
+        self.is_listening: bool = False
         self.active_answer_task: asyncio.Task | None = None
         self._compress_lock = asyncio.Lock()
+        self._insights_lock = asyncio.Lock()
+        self._embed_task: asyncio.Task | None = None
+        self._last_insights_turn_count: int = 0
 
         self._cached_speaker_devices: list[dict] = []
         self._cached_mic_devices: list[dict] = []
         self._cached_ollama_models: list[str] = []
 
+        self.whisper_holder = SharedWhisperHolder()
+        self.whisper_holder.configure(model_name=self.whisper_model)
+
         self.speaker_capture = WasapiLoopbackCapture(
             self.speaker_queue,
-            device_index=self.speaker_device_index,
             on_status=self._on_status_threadsafe,
+            device_index=self.speaker_device_index,
         )
         self.mic_capture = MicCapture(
             self.mic_queue,
-            device_index=self.mic_device_index,
             on_status=self._on_status_threadsafe,
+            device_index=self.mic_device_index,
         )
         self.speaker_stt = LocalWhisperSTT(
-            audio_queue=self.speaker_queue,
+            self.speaker_queue,
             speaker_label="Them",
-            model_holder=self.model_holder,
+            model_holder=self.whisper_holder,
             on_transcript=self._on_transcript_threadsafe,
             on_turn_complete=self._on_turn_complete_threadsafe,
             on_status=self._on_status_threadsafe,
             on_level=self._on_level_threadsafe,
         )
         self.mic_stt = LocalWhisperSTT(
-            audio_queue=self.mic_queue,
+            self.mic_queue,
             speaker_label="You",
-            model_holder=self.model_holder,
+            model_holder=self.whisper_holder,
             on_transcript=self._on_transcript_threadsafe,
             on_turn_complete=self._on_turn_complete_threadsafe,
             on_status=self._on_status_threadsafe,
             on_level=self._on_level_threadsafe,
         )
-        self._sync_stt_prompt()
+        self._sync_stt_settings()
 
-    def _sync_stt_prompt(self) -> None:
-        if self.context:
-            hint = " ".join(self.context.split()[:35])
-            self.speaker_stt.initial_prompt = hint
-            self.mic_stt.initial_prompt = hint
+    def _sync_stt_settings(self) -> None:
+        hint = " ".join(self.context.split()[:30]) if self.context.strip() else ""
+        self.whisper_holder.configure(model_name=self.whisper_model)
+        for stt in (self.speaker_stt, self.mic_stt):
+            stt.initial_prompt = hint
+            stt.language = self.whisper_language
+            stt.use_silero_vad = self.use_silero_vad
 
     def _save_config(self) -> None:
         self.storage.save_config(
@@ -152,10 +169,16 @@ class CopilotHub:
                 "provider": self.ai.provider,
                 "ollamaUrl": self.ai.ollama.base_url,
                 "ollamaModel": self.ai.ollama_model,
+                "openaiBaseUrl": self.ai.openai.base_url,
+                "openaiModel": self.ai.openai.model,
                 "defaultMode": self.default_mode,
                 "autoTriggerMode": self.auto_trigger_mode,
                 "includeMic": self.include_mic,
                 "skipFiller": self.skip_filler,
+                "useSileroVad": self.use_silero_vad,
+                "useHybridEmbeddings": self.use_hybrid_embeddings,
+                "whisperModel": self.whisper_model,
+                "whisperLanguage": self.whisper_language,
                 "speakerDeviceIndex": self.speaker_device_index,
                 "micDeviceIndex": self.mic_device_index,
                 "context": self.context,
@@ -163,7 +186,7 @@ class CopilotHub:
         )
 
     async def refresh_probes(self) -> None:
-        """Runs device (single locked PyAudio session) & Ollama probes off the event loop."""
+        """Runs device (single locked PyAudio session) & Ollama probes off the event loop, then broadcasts."""
         (speaker_devs, mic_devs), ollama_models = await asyncio.gather(
             asyncio.to_thread(list_audio_devices),
             self.ai.list_ollama_models(),
@@ -171,6 +194,8 @@ class CopilotHub:
         self._cached_speaker_devices = speaker_devs
         self._cached_mic_devices = mic_devs
         self._cached_ollama_models = ollama_models
+        if self.clients:
+            await self.broadcast(self.state_payload())
 
     def state_payload(self) -> dict:
         return {
@@ -178,8 +203,15 @@ class CopilotHub:
             "isListening": self.is_listening,
             "meetingId": self.meeting_id,
             "meetingTitle": self.meeting_title,
-            "sttMode": f"local-whisper ({os.getenv('WHISPER_MODEL', 'base.en')})",
+            "sttMode": f"local-whisper ({self.whisper_model})",
+            "whisperModel": self.whisper_model,
+            "whisperLanguage": self.whisper_language,
+            "useSileroVad": self.use_silero_vad,
+            "useHybridEmbeddings": self.use_hybrid_embeddings,
             "hasGeminiKey": self.ai.has_key,
+            "hasOpenaiKey": self.ai.has_openai_key,
+            "openaiBaseUrl": self.ai.openai.base_url,
+            "openaiModel": self.ai.openai.model,
             "aiReady": self.ai.is_ready,
             "repoPath": self.repo_path,
             "tone": self.tone,
@@ -196,6 +228,7 @@ class CopilotHub:
             "audioDevices": self._cached_speaker_devices,
             "micDevices": self._cached_mic_devices,
             "context": self.context,
+            "liveInsights": self.live_insights,
             "summary": self.meeting_summary,
             "followUp": self.follow_up_draft,
         }
@@ -259,6 +292,36 @@ class CopilotHub:
             )
         return self.meeting_id
 
+    def _schedule_embeddings_backfill(self) -> None:
+        if not self.use_hybrid_embeddings:
+            return
+        if self._embed_task and not self._embed_task.done():
+            return
+        self._embed_task = asyncio.create_task(self._backfill_embeddings())
+
+    async def _backfill_embeddings(self) -> None:
+        try:
+            probe_model, _ = await self.ai.embed_texts(["ping"])
+            if not probe_model:
+                return
+            missing = await asyncio.to_thread(
+                self.storage.get_chunks_missing_embeddings, probe_model, 64
+            )
+            if not missing:
+                return
+            ids = [cid for cid, _ in missing]
+            texts = [txt[:1500] for _, txt in missing]
+            for start in range(0, len(texts), 16):
+                batch_ids = ids[start : start + 16]
+                batch_txt = texts[start : start + 16]
+                model, vecs = await self.ai.embed_texts(batch_txt)
+                if model and len(vecs) == len(batch_ids):
+                    await asyncio.to_thread(
+                        self.storage.save_embeddings, model, list(zip(batch_ids, vecs))
+                    )
+        except Exception as exc:
+            logger.debug("Embedding backfill skipped: %s", exc)
+
     async def _handle_turn_complete(self, speaker: str, final_text: str) -> None:
         # Filter acoustic speaker bleed into laptop mic
         if speaker == "You" and self.last_them_text and is_echo_duplicate(final_text, self.last_them_text):
@@ -280,6 +343,14 @@ class CopilotHub:
             self.recent_transcripts = self.recent_transcripts[10:]
             asyncio.create_task(self._compress_older(older))
 
+        # Periodically extract running decisions & action items (every 4 new turns)
+        if (
+            self.ai.is_ready
+            and len(self.full_transcript) - self._last_insights_turn_count >= 4
+        ):
+            self._last_insights_turn_count = len(self.full_transcript)
+            asyncio.create_task(self._update_live_insights(mid))
+
         if speaker != "Them":
             return
         if self.auto_trigger_mode == "manual":
@@ -290,6 +361,48 @@ class CopilotHub:
             return
 
         await self.trigger_answer(final_text, mode=self.default_mode)
+
+    async def _update_live_insights(self, meeting_id: str) -> None:
+        async with self._insights_lock:
+            try:
+                updated = await self.ai.extract_live_insights(
+                    self.full_transcript, self.live_insights
+                )
+                if updated and updated != self.live_insights:
+                    self.live_insights = updated
+                    await asyncio.to_thread(
+                        self.storage.update_meeting_insights, meeting_id, updated
+                    )
+                    await self.broadcast(
+                        {"type": "live_insights_updated", "liveInsights": updated}
+                    )
+            except Exception as exc:
+                logger.debug("Live insights extraction skipped: %s", exc)
+
+    async def _auto_summarize_if_needed(self) -> None:
+        if (
+            self.meeting_id
+            and len(self.full_transcript) >= 3
+            and not self.meeting_summary.strip()
+            and self.ai.is_ready
+        ):
+            try:
+                summary = await self.ai.generate_meeting_summary(
+                    self.full_transcript, self.context
+                )
+                self.meeting_summary = summary
+                await asyncio.to_thread(
+                    self.storage.update_meeting_summary,
+                    self.meeting_id,
+                    summary,
+                    self.follow_up_draft,
+                )
+                await self.broadcast({"type": "summary_ready", "summary": summary})
+                await self.broadcast(
+                    {"type": "status_log", "message": "Auto-saved meeting summary to History.", "level": "info"}
+                )
+            except Exception as exc:
+                logger.debug("Auto-summary skipped: %s", exc)
 
     async def _compress_older(self, older_lines: list[str]) -> None:
         async with self._compress_lock:
@@ -320,7 +433,24 @@ class CopilotHub:
         blocks: list[str] = []
         should_search_chunks = bool(terms) and (is_project_q or has_overlap or len(terms) >= 2)
         if should_search_chunks:
-            hits = await asyncio.to_thread(self.storage.search_chunks, question, 4, 4800)
+            query_vec: list[float] | None = None
+            emb_model = ""
+            if self.use_hybrid_embeddings and self.ai.is_ready:
+                try:
+                    emb_model, vecs = await self.ai.embed_texts([question])
+                    if vecs:
+                        query_vec = vecs[0]
+                except Exception as exc:
+                    logger.debug("Query embedding skipped: %s", exc)
+
+            hits = await asyncio.to_thread(
+                self.storage.hybrid_search_chunks,
+                question,
+                query_vec,
+                emb_model,
+                4,
+                4800,
+            )
             if hits:
                 for h in hits:
                     citations.append(h["label"])
@@ -363,6 +493,11 @@ class CopilotHub:
         effective_mode = "fast" if mode == "fast" else ("screen" if mode == "screen" else "context")
 
         async def _run() -> None:
+            started_at = time.perf_counter()
+            ttft_ms: int | None = None
+            how_acc = ""
+            what_parts: list[str] = []
+
             if effective_mode == "screen":
                 brief_ctx, retrieved, citations = (self.context, "", [])
             elif effective_mode == "fast":
@@ -394,12 +529,31 @@ class CopilotHub:
                     concise=concise,
                     retrieved_context=retrieved,
                 ):
+                    if ttft_ms is None and (how or delta):
+                        ttft_ms = int((time.perf_counter() - started_at) * 1000)
+                    if how:
+                        how_acc = how
+                    if delta:
+                        what_parts.append(delta)
                     await self.broadcast(
                         {
                             "type": "answer_delta",
                             "howToSay": how,
                             "whatToSayDelta": delta,
+                            "ttftMs": ttft_ms,
                         }
+                    )
+                full_what = "".join(what_parts).strip()
+                if full_what and self.meeting_id:
+                    await asyncio.to_thread(
+                        self.storage.append_suggestion,
+                        self.meeting_id,
+                        target_q,
+                        how_acc,
+                        full_what,
+                        reported_source,
+                        citations,
+                        ttft_ms,
                     )
             except asyncio.CancelledError:
                 return
@@ -409,7 +563,13 @@ class CopilotHub:
                     {"type": "answer_delta", "whatToSayDelta": f"\n[Error: {exc}]"}
                 )
             finally:
-                await self.broadcast({"type": "answer_done"})
+                await self.broadcast(
+                    {
+                        "type": "answer_done",
+                        "ttftMs": ttft_ms,
+                        "provider": self.ai.provider,
+                    }
+                )
 
         self.active_answer_task = asyncio.create_task(_run())
 
@@ -418,6 +578,7 @@ class CopilotHub:
             return
         self.speaker_capture.device_index = self.speaker_device_index
         self.mic_capture.device_index = self.mic_device_index
+        self._sync_stt_settings()
         self.speaker_capture.start()
         self.speaker_stt.start()
         if self.include_mic:
@@ -480,6 +641,11 @@ def create_app(hub_instance: CopilotHub | None = None) -> FastAPI:
         await ws.accept()
         active_hub.clients.add(ws)
         await ws.send_text(json.dumps(active_hub.state_payload()))
+        sources = await asyncio.to_thread(active_hub.storage.list_sources)
+        profiles = await asyncio.to_thread(active_hub.storage.list_profiles)
+        await ws.send_text(json.dumps({"type": "sources_list", "sources": sources}))
+        await ws.send_text(json.dumps({"type": "profiles_list", "profiles": profiles}))
+
         try:
             while True:
                 raw = await ws.receive_text()
@@ -502,9 +668,22 @@ def create_app(hub_instance: CopilotHub | None = None) -> FastAPI:
                     await active_hub.broadcast(
                         {
                             "type": "status_log",
-                            "message": "API key updated in memory." if key else "API key cleared.",
+                            "message": "Gemini API key updated in memory." if key else "Gemini API key cleared.",
                             "level": "info",
                         }
+                    )
+
+                elif mtype == "set_openai_config":
+                    key = msg.get("apiKey")
+                    active_hub.ai.set_openai_config(
+                        base_url=msg.get("baseUrl"),
+                        api_key=str(key) if key is not None else None,
+                        model=msg.get("model"),
+                    )
+                    active_hub._save_config()
+                    await active_hub.broadcast(active_hub.state_payload())
+                    await active_hub.broadcast(
+                        {"type": "status_log", "message": "OpenAI-compatible settings updated.", "level": "info"}
                     )
 
                 elif mtype == "set_context":
@@ -519,10 +698,23 @@ def create_app(hub_instance: CopilotHub | None = None) -> FastAPI:
                         active_hub.default_mode = msg["defaultMode"]
                     if msg.get("autoTriggerMode") in ("questions", "always", "manual"):
                         active_hub.auto_trigger_mode = msg["autoTriggerMode"]
-                    if msg.get("provider") in ("gemini", "ollama"):
+                    if msg.get("provider") in ("gemini", "ollama", "openai"):
                         active_hub.ai.provider = msg["provider"]
                     if msg.get("ollamaModel"):
                         active_hub.ai.ollama_model = str(msg["ollamaModel"]).strip()
+                    if msg.get("openaiBaseUrl") or msg.get("openaiModel"):
+                        active_hub.ai.set_openai_config(
+                            base_url=msg.get("openaiBaseUrl"),
+                            model=msg.get("openaiModel"),
+                        )
+                    if msg.get("whisperModel"):
+                        active_hub.whisper_model = str(msg["whisperModel"]).strip()
+                    if msg.get("whisperLanguage"):
+                        active_hub.whisper_language = str(msg["whisperLanguage"]).strip()
+                    if "useSileroVad" in msg:
+                        active_hub.use_silero_vad = bool(msg["useSileroVad"])
+                    if "useHybridEmbeddings" in msg:
+                        active_hub.use_hybrid_embeddings = bool(msg["useHybridEmbeddings"])
                     if "includeMic" in msg:
                         active_hub.include_mic = bool(msg["includeMic"])
                     if "skipFiller" in msg:
@@ -536,7 +728,7 @@ def create_app(hub_instance: CopilotHub | None = None) -> FastAPI:
                         active_hub.mic_device_index = int(midx) if midx is not None else None
                         active_hub.mic_capture.device_index = active_hub.mic_device_index
                     active_hub._save_config()
-                    active_hub._sync_stt_prompt()
+                    active_hub._sync_stt_settings()
                     if active_hub.context.strip():
                         await asyncio.to_thread(
                             index_document_text,
@@ -544,83 +736,256 @@ def create_app(hub_instance: CopilotHub | None = None) -> FastAPI:
                             "Meeting Brief",
                             active_hub.context,
                             "brief",
-                            "inline",
                         )
-                    if repo_changed and active_hub.repo_path and os.path.isdir(active_hub.repo_path):
-                        count = await asyncio.to_thread(
-                            index_repository, active_hub.storage, active_hub.repo_path
-                        )
-                        logger.info("Indexed %d chunks from %s", count, active_hub.repo_path)
+                    if repo_changed and new_repo and os.path.isdir(new_repo):
+                        await asyncio.to_thread(index_repository, active_hub.storage, new_repo)
+                    active_hub._schedule_embeddings_backfill()
+                    sources = await asyncio.to_thread(active_hub.storage.list_sources)
+                    await active_hub.broadcast({"type": "sources_list", "sources": sources})
                     await active_hub.broadcast(active_hub.state_payload())
                     await active_hub.broadcast(
                         {"type": "status_log", "message": "Settings & context saved.", "level": "info"}
                     )
 
-                elif mtype == "index_folder":
-                    folder = str(msg.get("repoPath", "")).strip()
-                    if not folder or not os.path.isdir(folder):
-                        await active_hub.broadcast(
-                            {"type": "status_log", "message": f"Folder not found: {folder}", "level": "error"}
+                elif mtype == "list_sources":
+                    sources = await asyncio.to_thread(active_hub.storage.list_sources)
+                    await ws.send_text(json.dumps({"type": "sources_list", "sources": sources}))
+
+                elif mtype == "delete_source":
+                    sid = str(msg.get("sourceId", ""))
+                    if sid:
+                        await asyncio.to_thread(active_hub.storage.delete_source, sid)
+                    sources = await asyncio.to_thread(active_hub.storage.list_sources)
+                    await active_hub.broadcast({"type": "sources_list", "sources": sources})
+                    await active_hub.broadcast(
+                        {"type": "status_log", "message": "Removed source from index.", "level": "info"}
+                    )
+
+                elif mtype == "list_profiles":
+                    profiles = await asyncio.to_thread(active_hub.storage.list_profiles)
+                    await ws.send_text(json.dumps({"type": "profiles_list", "profiles": profiles}))
+
+                elif mtype == "save_profile":
+                    saved = await asyncio.to_thread(
+                        active_hub.storage.save_profile,
+                        {
+                            "id": msg.get("id", ""),
+                            "name": msg.get("name", ""),
+                            "context": msg.get("context", active_hub.context),
+                            "repoPath": msg.get("repoPath", active_hub.repo_path),
+                            "tone": msg.get("tone", active_hub.tone),
+                            "profile": msg.get("profile", active_hub.profile),
+                            "provider": msg.get("provider", active_hub.ai.provider),
+                            "ollamaModel": msg.get("ollamaModel", active_hub.ai.ollama_model),
+                            "openaiBaseUrl": msg.get("openaiBaseUrl", active_hub.ai.openai.base_url),
+                            "openaiModel": msg.get("openaiModel", active_hub.ai.openai.model),
+                            "defaultMode": msg.get("defaultMode", active_hub.default_mode),
+                            "autoTriggerMode": msg.get("autoTriggerMode", active_hub.auto_trigger_mode),
+                        },
+                    )
+                    profiles = await asyncio.to_thread(active_hub.storage.list_profiles)
+                    await active_hub.broadcast({"type": "profiles_list", "profiles": profiles})
+                    await active_hub.broadcast(
+                        {"type": "status_log", "message": f"Saved prep profile: {saved['name']}", "level": "info"}
+                    )
+
+                elif mtype == "load_profile":
+                    pid = str(msg.get("profileId", ""))
+                    prof = await asyncio.to_thread(active_hub.storage.get_profile, pid)
+                    if prof:
+                        active_hub.meeting_title = prof["name"]
+                        active_hub.context = prof["context"]
+                        active_hub.repo_path = prof["repo_path"]
+                        active_hub.tone = prof["tone"]
+                        active_hub.profile = prof["profile"]
+                        if prof["provider"] in ("gemini", "ollama", "openai"):
+                            active_hub.ai.provider = prof["provider"]
+                        active_hub.ai.ollama_model = prof["ollama_model"]
+                        active_hub.ai.set_openai_config(
+                            base_url=prof["openai_base_url"], model=prof["openai_model"]
                         )
-                    else:
-                        active_hub.repo_path = folder
+                        active_hub.default_mode = prof["default_mode"]
+                        active_hub.auto_trigger_mode = prof["auto_trigger_mode"]
                         active_hub._save_config()
+                        active_hub._sync_stt_settings()
+                        if active_hub.context.strip():
+                            await asyncio.to_thread(
+                                index_document_text,
+                                active_hub.storage,
+                                "Meeting Brief",
+                                active_hub.context,
+                                "brief",
+                            )
+                        active_hub._schedule_embeddings_backfill()
                         await active_hub.broadcast(
-                            {"type": "status_log", "message": f"Indexing folder: {os.path.basename(folder)}...", "level": "info"}
+                            {"type": "brief_compiled", "brief": active_hub.context, "source": f"profile:{prof['name']}"}
+                        )
+                        await active_hub.broadcast(active_hub.state_payload())
+
+                elif mtype == "delete_profile":
+                    pid = str(msg.get("profileId", ""))
+                    if pid:
+                        await asyncio.to_thread(active_hub.storage.delete_profile, pid)
+                    profiles = await asyncio.to_thread(active_hub.storage.list_profiles)
+                    await active_hub.broadcast({"type": "profiles_list", "profiles": profiles})
+
+                elif mtype == "import_document":
+                    name = str(msg.get("name", "document.txt"))
+                    content = str(msg.get("content", ""))
+                    file_path = str(msg.get("filePath", "")).strip()
+                    try:
+                        if file_path and not content:
+                            name, content = await asyncio.to_thread(extract_document_text, file_path)
+                        if content.strip():
+                            count = await asyncio.to_thread(
+                                index_document_text, active_hub.storage, name, content, "doc"
+                            )
+                            active_hub.context = (
+                                f"{active_hub.context.strip()}\n\n--- {name} ---\n{content[:12000]}"
+                                if active_hub.context.strip()
+                                else content[:12000]
+                            )
+                            active_hub._save_config()
+                            active_hub._sync_stt_settings()
+                            active_hub._schedule_embeddings_backfill()
+                            sources = await asyncio.to_thread(active_hub.storage.list_sources)
+                            await active_hub.broadcast({"type": "sources_list", "sources": sources})
+                            await active_hub.broadcast(
+                                {"type": "brief_compiled", "brief": active_hub.context, "source": f"file:{name}"}
+                            )
+                            await active_hub.broadcast(active_hub.state_payload())
+                            await active_hub.broadcast(
+                                {"type": "status_log", "message": f"Indexed {name} ({count} chunks).", "level": "info"}
+                            )
+                    except Exception as exc:
+                        logger.warning("Document import failed: %s", exc)
+                        await active_hub.broadcast(
+                            {"type": "status_log", "message": f"Document import failed: {exc}", "level": "error"}
+                        )
+
+                elif mtype == "import_url":
+                    url = str(msg.get("url", "")).strip()
+                    await active_hub.broadcast(
+                        {"type": "status_log", "message": f"Fetching {url}...", "level": "info"}
+                    )
+                    try:
+                        resolved_url, text = await asyncio.to_thread(fetch_url_text, url)
+                        if text.strip():
+                            count = await asyncio.to_thread(
+                                index_document_text,
+                                active_hub.storage,
+                                resolved_url,
+                                text,
+                                "url",
+                                resolved_url,
+                            )
+                            active_hub.context = (
+                                f"{active_hub.context.strip()}\n\n--- {resolved_url} ---\n{text[:8000]}"
+                                if active_hub.context.strip()
+                                else text[:8000]
+                            )
+                            active_hub._save_config()
+                            active_hub._schedule_embeddings_backfill()
+                            sources = await asyncio.to_thread(active_hub.storage.list_sources)
+                            await active_hub.broadcast({"type": "sources_list", "sources": sources})
+                            await active_hub.broadcast(
+                                {"type": "brief_compiled", "brief": active_hub.context, "source": "url"}
+                            )
+                            await active_hub.broadcast(
+                                {"type": "status_log", "message": f"Indexed URL ({count} chunks).", "level": "info"}
+                            )
+                    except Exception as exc:
+                        logger.warning("URL import failed: %s", exc)
+                        await active_hub.broadcast(
+                            {"type": "status_log", "message": f"URL import failed: {exc}", "level": "error"}
+                        )
+
+                elif mtype == "import_ics":
+                    content = str(msg.get("content", ""))
+                    try:
+                        events = parse_ics_events(content)
+                        if not events:
+                            await active_hub.broadcast(
+                                {"type": "status_log", "message": "No calendar events found in .ics file.", "level": "info"}
+                            )
+                        else:
+                            for ev in events[:10]:
+                                brief_parts = [f"Meeting: {ev.get('summary', '')}"]
+                                if ev.get("start"):
+                                    brief_parts.append(f"Time: {ev['start']}")
+                                if ev.get("location"):
+                                    brief_parts.append(f"Location: {ev['location']}")
+                                if ev.get("description"):
+                                    brief_parts.append(f"\nAgenda / Details:\n{ev['description']}")
+                                await asyncio.to_thread(
+                                    active_hub.storage.save_profile,
+                                    {
+                                        "name": ev["summary"][:80],
+                                        "context": "\n".join(brief_parts),
+                                        "profile": active_hub.profile,
+                                        "tone": active_hub.tone,
+                                    },
+                                )
+                            profiles = await asyncio.to_thread(active_hub.storage.list_profiles)
+                            await active_hub.broadcast({"type": "profiles_list", "profiles": profiles})
+                            await active_hub.broadcast(
+                                {"type": "status_log", "message": f"Imported {min(len(events), 10)} calendar event(s) as Prep Profiles.", "level": "info"}
+                            )
+                    except Exception as exc:
+                        logger.warning("ICS import failed: %s", exc)
+                        await active_hub.broadcast(
+                            {"type": "status_log", "message": f"Calendar import failed: {exc}", "level": "error"}
+                        )
+
+                elif mtype == "index_folder":
+                    repo = str(msg.get("repoPath", "")).strip()
+                    if repo and os.path.isdir(repo):
+                        active_hub.repo_path = repo
+                        active_hub._save_config()
+                        folder_name = os.path.basename(repo) or repo
+                        await active_hub.broadcast(
+                            {"type": "status_log", "message": f"Indexing folder: {folder_name}...", "level": "info"}
                         )
                         try:
-                            count = await asyncio.to_thread(
-                                index_repository, active_hub.storage, folder
-                            )
+                            chunk_count = await asyncio.to_thread(index_repository, active_hub.storage, repo)
+                            active_hub._schedule_embeddings_backfill()
+                            sources = await asyncio.to_thread(active_hub.storage.list_sources)
+                            await active_hub.broadcast({"type": "sources_list", "sources": sources})
                             await active_hub.broadcast(active_hub.state_payload())
                             await active_hub.broadcast(
                                 {
                                     "type": "status_log",
-                                    "message": f"Indexed {count} context chunks from {os.path.basename(folder)}.",
+                                    "message": f"Indexed {folder_name} ({chunk_count} chunks ready).",
                                     "level": "info",
                                 }
                             )
                         except Exception as exc:
                             logger.exception("Folder indexing failed: %s", exc)
                             await active_hub.broadcast(
-                                {"type": "status_log", "message": f"Indexing failed: {exc}", "level": "error"}
+                                {"type": "status_log", "message": f"Folder index failed: {exc}", "level": "error"}
                             )
-
-                elif mtype == "import_document":
-                    name = str(msg.get("name", "document")).strip() or "document"
-                    content = str(msg.get("content", ""))
-                    if content.strip():
-                        chunks = await asyncio.to_thread(
-                            index_document_text, active_hub.storage, name, content, "doc", name
-                        )
-                        active_hub.context = (
-                            f"[{name}]\n{content[:3000]}"
-                            if not active_hub.context.strip()
-                            else f"{active_hub.context}\n\n[{name}]\n{content[:3000]}"
-                        )
-                        active_hub._save_config()
-                        active_hub._sync_stt_prompt()
-                        await active_hub.broadcast(
-                            {"type": "brief_compiled", "brief": active_hub.context, "source": f"doc ({chunks} chunks)"}
-                        )
-                        await active_hub.broadcast(active_hub.state_payload())
 
                 elif mtype == "import_github_pr":
                     pr_ref = str(msg.get("prRef", ""))
                     repo = str(msg.get("repoPath", "")) or active_hub.repo_path
                     await active_hub.broadcast(
-                        {"type": "status_log", "message": "Fetching PR from GitHub...", "level": "info"}
+                        {"type": "status_log", "message": f"Fetching PR {pr_ref} via gh CLI...", "level": "info"}
                     )
                     try:
                         pr_text = await asyncio.to_thread(fetch_github_pr, pr_ref, repo)
                         await asyncio.to_thread(
-                            index_document_text, active_hub.storage, f"PR {pr_ref}", pr_text, "pr", pr_ref
+                            index_document_text, active_hub.storage, f"PR {pr_ref}", pr_text, "pr"
                         )
                         active_hub.context = (
-                            pr_text if not active_hub.context.strip() else f"{pr_text}\n\n{active_hub.context}"
+                            f"{active_hub.context.strip()}\n\n{pr_text}"
+                            if active_hub.context.strip()
+                            else pr_text
                         )
                         active_hub._save_config()
-                        active_hub._sync_stt_prompt()
+                        active_hub._sync_stt_settings()
+                        active_hub._schedule_embeddings_backfill()
+                        sources = await asyncio.to_thread(active_hub.storage.list_sources)
+                        await active_hub.broadcast({"type": "sources_list", "sources": sources})
                         await active_hub.broadcast(
                             {"type": "brief_compiled", "brief": active_hub.context, "source": "github-pr"}
                         )
@@ -644,7 +1009,10 @@ def create_app(hub_instance: CopilotHub | None = None) -> FastAPI:
                         brief, source = await active_hub.ai.compile_brief(repo, extra)
                         active_hub.context = brief
                         active_hub._save_config()
-                        active_hub._sync_stt_prompt()
+                        active_hub._sync_stt_settings()
+                        active_hub._schedule_embeddings_backfill()
+                        sources = await asyncio.to_thread(active_hub.storage.list_sources)
+                        await active_hub.broadcast({"type": "sources_list", "sources": sources})
                         await active_hub.broadcast(
                             {"type": "brief_compiled", "brief": brief, "source": source}
                         )
@@ -675,6 +1043,7 @@ def create_app(hub_instance: CopilotHub | None = None) -> FastAPI:
                     await active_hub.broadcast(
                         {"type": "status_log", "message": "Stopped listening.", "level": "info"}
                     )
+                    asyncio.create_task(active_hub._auto_summarize_if_needed())
 
                 elif mtype == "trigger_answer":
                     await active_hub.trigger_answer(
@@ -687,6 +1056,7 @@ def create_app(hub_instance: CopilotHub | None = None) -> FastAPI:
                 elif mtype == "clear_transcript":
                     if active_hub.active_answer_task and not active_hub.active_answer_task.done():
                         active_hub.active_answer_task.cancel()
+                    await active_hub._auto_summarize_if_needed()
                     if active_hub.meeting_id:
                         await asyncio.to_thread(active_hub.storage.end_meeting, active_hub.meeting_id)
                     active_hub.meeting_id = None
@@ -694,8 +1064,10 @@ def create_app(hub_instance: CopilotHub | None = None) -> FastAPI:
                     active_hub.full_transcript.clear()
                     active_hub.last_them_text = ""
                     active_hub.running_summary = ""
+                    active_hub.live_insights = ""
                     active_hub.meeting_summary = ""
                     active_hub.follow_up_draft = ""
+                    active_hub._last_insights_turn_count = 0
                     await active_hub.broadcast({"type": "transcript_cleared"})
 
                 elif mtype == "generate_summary":

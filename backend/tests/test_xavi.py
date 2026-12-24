@@ -339,6 +339,9 @@ class TestSecureWebSocket(unittest.TestCase):
                 self.assertEqual(init["type"], "state")
                 self.assertIn("autoTriggerMode", init)
                 self.assertNotIn("hasAntigravity", init)
+                # Consume initial sources_list & profiles_list pushes
+                self.assertEqual(ws.receive_json()["type"], "sources_list")
+                self.assertEqual(ws.receive_json()["type"], "profiles_list")
 
                 ws.send_json({
                     "type": "set_context",
@@ -352,11 +355,155 @@ class TestSecureWebSocket(unittest.TestCase):
                     "repoPath": "",
                 })
                 updated = ws.receive_json()
+                while updated["type"] != "state":
+                    updated = ws.receive_json()
                 self.assertEqual(updated["profile"], "client")
                 self.assertEqual(updated["meetingTitle"], "Q4 Review")
 
                 cfg = store.load_config()
                 self.assertEqual(cfg["context"], "Revenue grew 20 percent.")
+
+
+class TestNewCapabilities(unittest.TestCase):
+    def test_prep_profiles_sources_suggestions_and_hybrid_rrf(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = XaviStorage(
+                db_path=os.path.join(tmp, "xavi.db"),
+                config_path=os.path.join(tmp, "config.json"),
+            )
+            # Prep profiles CRUD
+            prof = store.save_profile({
+                "name": "System Design Interview",
+                "context": "Talk through caching and backpressure cleanly.",
+                "profile": "interview",
+                "tone": "technical",
+                "provider": "openai",
+                "openaiBaseUrl": "https://api.groq.com/openai/v1",
+                "openaiModel": "llama-3.3-70b-versatile",
+            })
+            self.assertEqual(len(store.list_profiles()), 1)
+            self.assertEqual(store.get_profile(prof["id"])["provider"], "openai")
+            store.delete_profile(prof["id"])
+            self.assertEqual(store.list_profiles(), [])
+
+            # Indexed sources + delete cascade
+            from retrieval import index_document_text
+            index_document_text(store, "design.md", "Observed generation prevents stale status rows.")
+            sources = store.list_sources()
+            self.assertEqual(len(sources), 1)
+            self.assertGreaterEqual(sources[0]["chunk_count"], 1)
+
+            # Hybrid RRF finds semantically close chunk even when keywords differ completely
+            hits = store.search_chunks("observed generation")
+            cid = hits[0]["id"]
+            store.save_embeddings("test-emb", [(cid, [1.0, 0.0, 0.0])])
+            sem_hits = store.hybrid_search_chunks(
+                "outdated UI indicator",
+                query_vec=[0.99, 0.1, 0.0],
+                model="test-emb",
+            )
+            self.assertEqual(len(sem_hits), 1)
+            self.assertEqual(sem_hits[0]["id"], cid)
+
+            store.delete_source(sources[0]["id"])
+            self.assertEqual(store.list_sources(), [])
+            self.assertEqual(store.search_chunks("observed generation"), [])
+
+            # Suggestions saved & returned with meeting detail
+            mid = store.create_meeting("Interview", "interview", "")
+            store.append_suggestion(
+                mid, "What is an API?", "Keep it simple.", "It lets two apps talk.",
+                source="general", citations=[], ttft_ms=320,
+            )
+            store.update_meeting_insights(mid, "- Follow up on latency benchmark")
+            detail = store.get_meeting(mid)
+            self.assertEqual(len(detail["suggestions"]), 1)
+            self.assertEqual(detail["suggestions"][0]["ttft_ms"], 320)
+            self.assertIn("latency benchmark", detail["live_insights"])
+
+    def test_docx_ics_and_url_ssrf_guard(self):
+        import io
+        import zipfile
+        from retrieval import (
+            _validate_public_http_url,
+            extract_text_from_docx_bytes,
+            parse_ics_events,
+        )
+
+        # Synthetic minimal DOCX
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr(
+                "word/document.xml",
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                '<w:body><w:p><w:r><w:t>Hello from DOCX brief</w:t></w:r></w:p></w:body></w:document>',
+            )
+        self.assertIn("Hello from DOCX brief", extract_text_from_docx_bytes(buf.getvalue()))
+
+        # Calendar ICS parser
+        ics = (
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n"
+            "SUMMARY:Backend Interview\r\n"
+            "DTSTART:20261225T100000Z\r\n"
+            "DESCRIPTION:Discuss API design\\, caching\\n and tradeoffs\r\n"
+            "END:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+        events = parse_ics_events(ics)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["summary"], "Backend Interview")
+        self.assertIn("caching", events[0]["description"])
+
+        # SSRF blocks local/private/non-http URLs
+        for bad_url in (
+            "http://127.0.0.1:8000/secret",
+            "http://localhost/admin",
+            "http://169.254.169.254/latest/meta-data",
+            "file:///C:/Windows/win.ini",
+        ):
+            with self.assertRaises(ValueError, msg=bad_url):
+                _validate_public_http_url(bad_url)
+
+    def test_openai_compatible_sse_and_interview_prompt(self):
+        from llm_providers import OpenAICompatibleProvider
+
+        prov = OpenAICompatibleProvider(
+            base_url="http://localhost:1234/v1", api_key="", model="local-model"
+        )
+        self.assertTrue(prov.is_available)  # localhost allowed without key
+        cloud = OpenAICompatibleProvider(
+            base_url="https://api.groq.com/openai/v1", api_key="", model="llama-3.3-70b-versatile"
+        )
+        self.assertFalse(cloud.is_available)
+
+        ai = MeetingAIEngine(api_key="")
+        prompt = ai.build_system_prompt("technical", "interview", False, "")
+        self.assertNotIn("OPTIONAL REFERENCE NOTES", prompt)
+        self.assertIn("NOT reading a cheat sheet", prompt)
+        self.assertIn("Avoid stiff, clunky, overly techy phrasing", prompt)
+
+    def test_silero_vad_gate_handles_silence_and_configure(self):
+        from stt_engine import SharedWhisperHolder, SileroVADGate
+
+        gate = SileroVADGate()
+        silence = np.zeros(1600, dtype=np.float32)
+        self.assertFalse(gate.is_speech(silence, 0.0))
+
+        holder = SharedWhisperHolder()
+        holder.configure(model_name="small.en")
+        self.assertEqual(holder.model_name, "small.en")
+
+    def test_hub_refresh_probes_broadcasts_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = XaviStorage(
+                db_path=os.path.join(tmp, "xavi.db"),
+                config_path=os.path.join(tmp, "config.json"),
+            )
+            hub = CopilotHub(storage=store, ws_token="t")
+            fake_ws = AsyncMock()
+            hub.clients.add(fake_ws)
+            asyncio.run(hub.refresh_probes())
+            fake_ws.send_text.assert_called()
 
 
 if __name__ == "__main__":

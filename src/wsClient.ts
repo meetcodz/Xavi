@@ -4,9 +4,11 @@ import {
   AnswerMode,
   AnswerState,
   AutoTriggerMode,
+  IndexedSource,
   MeetingDetail,
   MeetingListItem,
   MeetingProfile,
+  PrepProfile,
   SidecarEndpoint,
   TonePreset,
   TranscriptLine,
@@ -22,7 +24,14 @@ export interface BackendState {
   meetingId: string | null;
   meetingTitle: string;
   sttMode: string;
+  whisperModel: string;
+  whisperLanguage: string;
+  useSileroVad: boolean;
+  useHybridEmbeddings: boolean;
   hasGeminiKey: boolean;
+  hasOpenaiKey: boolean;
+  openaiBaseUrl: string;
+  openaiModel: string;
   aiReady: boolean;
   repoPath: string;
   tone: TonePreset;
@@ -51,7 +60,14 @@ export function useCopilotSocket() {
     meetingId: null,
     meetingTitle: '',
     sttMode: 'local-whisper',
+    whisperModel: 'base.en',
+    whisperLanguage: 'en',
+    useSileroVad: true,
+    useHybridEmbeddings: false,
     hasGeminiKey: false,
+    hasOpenaiKey: false,
+    openaiBaseUrl: 'https://api.groq.com/openai/v1',
+    openaiModel: 'llama-3.3-70b-versatile',
     aiReady: false,
     repoPath: '',
     tone: 'conversational',
@@ -77,16 +93,20 @@ export function useCopilotSocket() {
     isStreaming: false,
     source: 'fast',
     citations: [],
+    ttftMs: null,
   });
+  const [answerHistory, setAnswerHistory] = useState<AnswerState[]>([]);
   const [compiledBrief, setCompiledBrief] = useState<string>('');
+  const [liveInsights, setLiveInsights] = useState<string>('');
   const [meetingSummary, setMeetingSummary] = useState<string>('');
   const [followUpDraft, setFollowUpDraft] = useState<string>('');
   const [meetings, setMeetings] = useState<MeetingListItem[]>([]);
   const [selectedMeeting, setSelectedMeeting] = useState<MeetingDetail | null>(null);
+  const [sources, setSources] = useState<IndexedSource[]>([]);
+  const [profiles, setProfiles] = useState<PrepProfile[]>([]);
   const [audioLevel, setAudioLevel] = useState<number>(0);
   const [statusLog, setStatusLog] = useState<string>('');
 
-  // Discover authenticated ephemeral sidecar port + token via Electron IPC
   useEffect(() => {
     let active = true;
     window.copilotAPI?.getSidecarEndpoint().then((ep) => {
@@ -133,12 +153,24 @@ export function useCopilotSocket() {
                 meetingId: msg.meetingId || null,
                 meetingTitle: msg.meetingTitle || '',
                 sttMode: msg.sttMode || 'local-whisper',
+                whisperModel: msg.whisperModel || 'base.en',
+                whisperLanguage: msg.whisperLanguage || 'en',
+                useSileroVad: msg.useSileroVad !== undefined ? Boolean(msg.useSileroVad) : true,
+                useHybridEmbeddings: Boolean(msg.useHybridEmbeddings),
                 hasGeminiKey: Boolean(msg.hasGeminiKey),
+                hasOpenaiKey: Boolean(msg.hasOpenaiKey),
+                openaiBaseUrl: msg.openaiBaseUrl || 'https://api.groq.com/openai/v1',
+                openaiModel: msg.openaiModel || 'llama-3.3-70b-versatile',
                 aiReady: Boolean(msg.aiReady),
                 repoPath: msg.repoPath || '',
                 tone: msg.tone || 'conversational',
                 profile: msg.profile || 'general',
-                provider: msg.provider === 'ollama' ? 'ollama' : 'gemini',
+                provider:
+                  msg.provider === 'ollama'
+                    ? 'ollama'
+                    : msg.provider === 'openai'
+                    ? 'openai'
+                    : 'gemini',
                 ollamaModel: msg.ollamaModel || 'llama3.2',
                 ollamaModels: Array.isArray(msg.ollamaModels) ? msg.ollamaModels : [],
                 defaultMode: msg.defaultMode === 'fast' ? 'fast' : 'context',
@@ -156,6 +188,7 @@ export function useCopilotSocket() {
                 micDevices: Array.isArray(msg.micDevices) ? msg.micDevices : [],
               });
               if (typeof msg.context === 'string') setCompiledBrief(msg.context);
+              if (typeof msg.liveInsights === 'string') setLiveInsights(msg.liveInsights);
               if (typeof msg.summary === 'string' && msg.summary) setMeetingSummary(msg.summary);
               if (typeof msg.followUp === 'string' && msg.followUp) setFollowUpDraft(msg.followUp);
               setHydrated(true);
@@ -181,8 +214,10 @@ export function useCopilotSocket() {
             case 'transcript_cleared':
               answerIdRef.current += 1;
               setTranscripts([]);
+              setLiveInsights('');
               setMeetingSummary('');
               setFollowUpDraft('');
+              setAnswerHistory([]);
               setAnswer({
                 id: answerIdRef.current,
                 question: '',
@@ -191,7 +226,11 @@ export function useCopilotSocket() {
                 isStreaming: false,
                 source: 'fast',
                 citations: [],
+                ttftMs: null,
               });
+              break;
+            case 'live_insights_updated':
+              setLiveInsights(msg.liveInsights || '');
               break;
             case 'summary_ready':
               setMeetingSummary(msg.summary || '');
@@ -204,6 +243,12 @@ export function useCopilotSocket() {
               break;
             case 'meeting_detail':
               setSelectedMeeting(msg.meeting || null);
+              break;
+            case 'sources_list':
+              setSources(Array.isArray(msg.sources) ? msg.sources : []);
+              break;
+            case 'profiles_list':
+              setProfiles(Array.isArray(msg.profiles) ? msg.profiles : []);
               break;
             case 'answer_start':
               answerIdRef.current += 1;
@@ -222,6 +267,7 @@ export function useCopilotSocket() {
                     ? 'general'
                     : 'fast',
                 citations: Array.isArray(msg.citations) ? msg.citations : [],
+                ttftMs: null,
               });
               break;
             case 'answer_delta':
@@ -229,10 +275,24 @@ export function useCopilotSocket() {
                 ...prev,
                 howToSay: msg.howToSay !== undefined && msg.howToSay !== null ? msg.howToSay : prev.howToSay,
                 whatToSay: prev.whatToSay + (msg.whatToSayDelta || ''),
+                ttftMs: typeof msg.ttftMs === 'number' ? msg.ttftMs : prev.ttftMs,
               }));
               break;
             case 'answer_done':
-              setAnswer((prev) => ({ ...prev, isStreaming: false }));
+              setAnswer((prev) => {
+                const finished: AnswerState = {
+                  ...prev,
+                  isStreaming: false,
+                  ttftMs: typeof msg.ttftMs === 'number' ? msg.ttftMs : prev.ttftMs,
+                };
+                if (finished.whatToSay.trim()) {
+                  setAnswerHistory((hist) => {
+                    const deduped = hist.filter((h) => h.id !== finished.id);
+                    return [...deduped.slice(-9), finished];
+                  });
+                }
+                return finished;
+              });
               break;
             case 'brief_compiled':
               setCompiledBrief(msg.brief || '');
@@ -271,12 +331,16 @@ export function useCopilotSocket() {
     backendState,
     transcripts,
     answer,
+    answerHistory,
     compiledBrief,
+    liveInsights,
     meetingSummary,
     followUpDraft,
     meetings,
     selectedMeeting,
     setSelectedMeeting,
+    sources,
+    profiles,
     audioLevel,
     statusLog,
     send,

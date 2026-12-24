@@ -1,4 +1,4 @@
-"""Local continuous STT with thread-safe Whisper access, bounded interim windows, intent gate, and echo dedup."""
+"""Local continuous STT with Silero VAD ONNX gating, thread-safe Whisper access, dynamic model/language, and echo dedup."""
 
 import difflib
 import os
@@ -18,12 +18,16 @@ logger = setup_logger("xavi.stt")
 
 try:
     from faster_whisper import WhisperModel
+    from faster_whisper import vad as fw_vad
 except ImportError:
     WhisperModel = None
+    fw_vad = None
 
 
 SAMPLE_RATE = 16000
 SPEECH_RMS_THRESHOLD = 0.014
+SILERO_VAD_THRESHOLD = 0.45
+SILERO_NUM_SAMPLES = 512
 SILENCE_END_QUESTION = 0.85
 SILENCE_END_STATEMENT = 1.25
 INTERIM_INTERVAL_SECONDS = 0.9
@@ -82,6 +86,51 @@ def is_echo_duplicate(mic_text: str, recent_them_text: str, threshold: float = 0
     return difflib.SequenceMatcher(None, a, b).ratio() >= threshold
 
 
+class SileroVADGate:
+    """Lightweight ONNX Silero VAD chunk gate (bundled with faster-whisper)."""
+
+    def __init__(self, threshold: float = SILERO_VAD_THRESHOLD) -> None:
+        self.threshold = threshold
+        self._lock = threading.Lock()
+        self._model = None
+        self._failed = False
+
+    def _ensure_loaded(self) -> bool:
+        if self._model is not None:
+            return True
+        if self._failed or fw_vad is None or not hasattr(fw_vad, "get_vad_model"):
+            return False
+        with self._lock:
+            if self._model is not None:
+                return True
+            try:
+                self._model = fw_vad.get_vad_model()
+                logger.info("Loaded Silero VAD ONNX model")
+                return True
+            except Exception as exc:
+                self._failed = True
+                logger.warning("Silero VAD unavailable, falling back to RMS gate: %s", exc)
+                return False
+
+    def is_speech(self, chunk: np.ndarray, rms: float) -> bool:
+        # Fast silence reject before invoking ONNX
+        if rms < 0.004:
+            return False
+        if not self._ensure_loaded():
+            return rms >= SPEECH_RMS_THRESHOLD
+        try:
+            arr = np.asarray(chunk, dtype=np.float32).reshape(-1)
+            n = (arr.shape[0] // SILERO_NUM_SAMPLES) * SILERO_NUM_SAMPLES
+            if n < SILERO_NUM_SAMPLES:
+                return rms >= SPEECH_RMS_THRESHOLD
+            with self._lock:
+                probs = self._model(arr[:n], num_samples=SILERO_NUM_SAMPLES)
+            return float(np.max(probs)) >= self.threshold
+        except Exception as exc:
+            logger.debug("VAD inference error, using RMS fallback: %s", exc)
+            return rms >= SPEECH_RMS_THRESHOLD
+
+
 class SharedWhisperHolder:
     """Shares a single WhisperModel safely across speaker and mic threads."""
 
@@ -89,6 +138,22 @@ class SharedWhisperHolder:
         self._load_lock = threading.Lock()
         self._infer_lock = threading.Lock()
         self._model: "WhisperModel | None" = None
+        self.model_name: str = os.getenv("WHISPER_MODEL", "base.en")
+        self.device: str = os.getenv("WHISPER_DEVICE", "auto")
+        self.vad_gate = SileroVADGate()
+
+    def configure(self, model_name: str | None = None, device: str | None = None) -> None:
+        changed = False
+        with self._load_lock:
+            if model_name and model_name.strip() and model_name.strip() != self.model_name:
+                self.model_name = model_name.strip()
+                changed = True
+            if device and device.strip() and device.strip() != self.device:
+                self.device = device.strip()
+                changed = True
+            if changed:
+                # Force lazy reload on next transcription
+                self._model = None
 
     def get(self, on_status: Callable[[str, str], None]) -> "WhisperModel":
         if WhisperModel is None:
@@ -97,13 +162,11 @@ class SharedWhisperHolder:
             )
         with self._load_lock:
             if self._model is None:
-                model_name = os.getenv("WHISPER_MODEL", "base.en")
-                device = os.getenv("WHISPER_DEVICE", "auto")
-                compute_type = "int8" if device == "cpu" else "default"
-                on_status(f"Loading local Whisper model ({model_name})...", "info")
-                logger.info("Loading Whisper model %s on %s (%s)", model_name, device, compute_type)
-                self._model = WhisperModel(model_name, device=device, compute_type=compute_type)
-                on_status(f"Whisper ({model_name}) ready.", "info")
+                compute_type = "int8" if self.device == "cpu" else "default"
+                on_status(f"Loading local Whisper model ({self.model_name})...", "info")
+                logger.info("Loading Whisper model %s on %s (%s)", self.model_name, self.device, compute_type)
+                self._model = WhisperModel(self.model_name, device=self.device, compute_type=compute_type)
+                on_status(f"Whisper ({self.model_name}) ready.", "info")
             return self._model
 
     def transcribe(
@@ -117,7 +180,7 @@ class SharedWhisperHolder:
 
 
 class LocalWhisperSTT:
-    """Streams audio chunks through VAD + serialized faster-whisper for live turns."""
+    """Streams audio chunks through Silero VAD + serialized faster-whisper for live turns."""
 
     def __init__(
         self,
@@ -140,6 +203,8 @@ class LocalWhisperSTT:
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self.initial_prompt: str = ""
+        self.language: str = "en"
+        self.use_silero_vad: bool = True
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -156,11 +221,12 @@ class LocalWhisperSTT:
 
     def _transcribe_buffer(self, audio: np.ndarray, beam_size: int = 2) -> str:
         kwargs: dict = {
-            "language": "en",
             "beam_size": beam_size,
             "vad_filter": True,
             "without_timestamps": True,
         }
+        if self.language and self.language != "auto":
+            kwargs["language"] = self.language
         if self.initial_prompt:
             kwargs["initial_prompt"] = self.initial_prompt[:220]
         return self.model_holder.transcribe(audio, self.on_status, **kwargs)
@@ -196,7 +262,12 @@ class LocalWhisperSTT:
                 if self.on_level and (now - last_level_time) >= 0.2:
                     last_level_time = now
                     self.on_level(self.speaker_label, min(1.0, rms * 12.0))
-                if rms >= SPEECH_RMS_THRESHOLD:
+                speech_detected = (
+                    self.model_holder.vad_gate.is_speech(chunk, rms)
+                    if self.use_silero_vad
+                    else rms >= SPEECH_RMS_THRESHOLD
+                )
+                if speech_detected:
                     if not in_speech:
                         in_speech = True
                         speech_start_time = now

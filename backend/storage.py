@@ -1,4 +1,4 @@
-"""Persistent SQLite + FTS5 Meeting Vault and config store in %APPDATA%/Xavi."""
+"""Persistent SQLite + FTS5 Meeting Vault, Prep Profiles, hybrid embeddings, and config store."""
 
 import json
 import os
@@ -9,6 +9,8 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Iterator
+
+import numpy as np
 
 from logger import get_data_dir, setup_logger
 
@@ -58,7 +60,7 @@ def _fts_query(raw: str, *, drop_stopwords: bool = False) -> str:
 
 
 class XaviStorage:
-    """Thread-safe SQLite (WAL) store for meetings, utterances, context chunks, and prefs."""
+    """Thread-safe SQLite (WAL) store for meetings, profiles, hybrid chunks, suggestions, and prefs."""
 
     def __init__(self, db_path: str | None = None, config_path: str | None = None) -> None:
         data_dir = get_data_dir()
@@ -94,6 +96,7 @@ class XaviStorage:
                     context TEXT NOT NULL DEFAULT '',
                     summary_md TEXT NOT NULL DEFAULT '',
                     follow_up_md TEXT NOT NULL DEFAULT '',
+                    live_insights TEXT NOT NULL DEFAULT '',
                     started_at TEXT NOT NULL,
                     ended_at TEXT
                 );
@@ -103,6 +106,19 @@ class XaviStorage:
                     meeting_id TEXT NOT NULL,
                     speaker TEXT NOT NULL,
                     text TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (meeting_id) REFERENCES meetings(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS suggestions (
+                    id TEXT PRIMARY KEY,
+                    meeting_id TEXT NOT NULL,
+                    question TEXT NOT NULL,
+                    how_to_say TEXT NOT NULL DEFAULT '',
+                    what_to_say TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'fast',
+                    citations_json TEXT NOT NULL DEFAULT '[]',
+                    ttft_ms INTEGER,
                     created_at TEXT NOT NULL,
                     FOREIGN KEY (meeting_id) REFERENCES meetings(id) ON DELETE CASCADE
                 );
@@ -142,6 +158,14 @@ class XaviStorage:
                     FOREIGN KEY (source_id) REFERENCES context_sources(id) ON DELETE CASCADE
                 );
 
+                CREATE TABLE IF NOT EXISTS chunk_embeddings (
+                    chunk_id INTEGER PRIMARY KEY,
+                    model TEXT NOT NULL,
+                    dim INTEGER NOT NULL,
+                    vector BLOB NOT NULL,
+                    FOREIGN KEY (chunk_id) REFERENCES context_chunks(id) ON DELETE CASCADE
+                );
+
                 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
                     label,
                     content,
@@ -159,8 +183,31 @@ class XaviStorage:
                     INSERT INTO chunks_fts(chunks_fts, rowid, label, content, source_id)
                     VALUES ('delete', old.id, old.label, old.content, old.source_id);
                 END;
+
+                CREATE TABLE IF NOT EXISTS prep_profiles (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    context TEXT NOT NULL DEFAULT '',
+                    repo_path TEXT NOT NULL DEFAULT '',
+                    tone TEXT NOT NULL DEFAULT 'conversational',
+                    profile TEXT NOT NULL DEFAULT 'general',
+                    provider TEXT NOT NULL DEFAULT 'gemini',
+                    ollama_model TEXT NOT NULL DEFAULT 'llama3.2',
+                    openai_base_url TEXT NOT NULL DEFAULT 'https://api.groq.com/openai/v1',
+                    openai_model TEXT NOT NULL DEFAULT 'llama-3.3-70b-versatile',
+                    default_mode TEXT NOT NULL DEFAULT 'context',
+                    auto_trigger_mode TEXT NOT NULL DEFAULT 'questions',
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
+            # Safe migration for existing DBs created before live_insights
+            cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(meetings)").fetchall()
+            }
+            if "live_insights" not in cols:
+                conn.execute("ALTER TABLE meetings ADD COLUMN live_insights TEXT NOT NULL DEFAULT ''")
 
     # ---------------- Non-secret Preferences (config.json) ----------------
     def load_config(self) -> dict[str, Any]:
@@ -184,7 +231,77 @@ class XaviStorage:
         except Exception as exc:
             logger.warning("Failed to save config %s: %s", self.config_path, exc)
 
-    # ---------------- Meetings & Utterances ----------------
+    # ---------------- Prep Profiles / Workspaces ----------------
+    def list_profiles(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM prep_profiles ORDER BY updated_at DESC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_profile(self, profile_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM prep_profiles WHERE id = ?", (profile_id,)
+            ).fetchone()
+            return dict(row) if row else None
+
+    def save_profile(self, data: dict[str, Any]) -> dict[str, Any]:
+        name = str(data.get("name", "")).strip() or "Untitled Profile"
+        pid = str(data.get("id", "")).strip() or uuid.uuid4().hex[:12]
+        now = _now_iso()
+        record = {
+            "id": pid,
+            "name": name,
+            "context": str(data.get("context", "")),
+            "repo_path": str(data.get("repo_path", data.get("repoPath", ""))),
+            "tone": str(data.get("tone", "conversational")),
+            "profile": str(data.get("profile", "general")),
+            "provider": str(data.get("provider", "gemini")),
+            "ollama_model": str(data.get("ollama_model", data.get("ollamaModel", "llama3.2"))),
+            "openai_base_url": str(
+                data.get("openai_base_url", data.get("openaiBaseUrl", "https://api.groq.com/openai/v1"))
+            ),
+            "openai_model": str(
+                data.get("openai_model", data.get("openaiModel", "llama-3.3-70b-versatile"))
+            ),
+            "default_mode": str(data.get("default_mode", data.get("defaultMode", "context"))),
+            "auto_trigger_mode": str(
+                data.get("auto_trigger_mode", data.get("autoTriggerMode", "questions"))
+            ),
+            "updated_at": now,
+        }
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO prep_profiles(
+                    id, name, context, repo_path, tone, profile, provider,
+                    ollama_model, openai_base_url, openai_model,
+                    default_mode, auto_trigger_mode, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    context = excluded.context,
+                    repo_path = excluded.repo_path,
+                    tone = excluded.tone,
+                    profile = excluded.profile,
+                    provider = excluded.provider,
+                    ollama_model = excluded.ollama_model,
+                    openai_base_url = excluded.openai_base_url,
+                    openai_model = excluded.openai_model,
+                    default_mode = excluded.default_mode,
+                    auto_trigger_mode = excluded.auto_trigger_mode,
+                    updated_at = excluded.updated_at
+                """,
+                tuple(record.values()),
+            )
+        return record
+
+    def delete_profile(self, profile_id: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM prep_profiles WHERE id = ?", (profile_id,))
+
+    # ---------------- Meetings, Utterances & Suggestions ----------------
     def create_meeting(self, title: str, profile: str = "general", context: str = "") -> str:
         meeting_id = uuid.uuid4().hex[:12]
         with self._lock, self._connect() as conn:
@@ -204,6 +321,46 @@ class XaviStorage:
                 (rec_id, meeting_id, speaker, text, _now_iso()),
             )
         return rec_id
+
+    def append_suggestion(
+        self,
+        meeting_id: str,
+        question: str,
+        how_to_say: str,
+        what_to_say: str,
+        source: str = "fast",
+        citations: list[str] | None = None,
+        ttft_ms: int | None = None,
+    ) -> str:
+        rec_id = uuid.uuid4().hex[:12]
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO suggestions(
+                    id, meeting_id, question, how_to_say, what_to_say,
+                    source, citations_json, ttft_ms, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rec_id,
+                    meeting_id,
+                    question,
+                    how_to_say,
+                    what_to_say,
+                    source,
+                    json.dumps(citations or []),
+                    ttft_ms,
+                    _now_iso(),
+                ),
+            )
+        return rec_id
+
+    def update_meeting_insights(self, meeting_id: str, insights_md: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE meetings SET live_insights = ? WHERE id = ?",
+                (insights_md, meeting_id),
+            )
 
     def update_meeting_summary(
         self, meeting_id: str, summary_md: str, follow_up_md: str = ""
@@ -232,7 +389,8 @@ class XaviStorage:
                     """
                     SELECT m.id, m.title, m.profile, m.started_at, m.ended_at,
                            length(m.summary_md) > 0 AS has_summary,
-                           (SELECT COUNT(*) FROM utterances u WHERE u.meeting_id = m.id) AS turn_count
+                           (SELECT COUNT(*) FROM utterances u WHERE u.meeting_id = m.id) AS turn_count,
+                           (SELECT COUNT(*) FROM suggestions s WHERE s.meeting_id = m.id) AS suggestion_count
                     FROM meetings m
                     WHERE m.title LIKE ?
                        OR m.summary_md LIKE ?
@@ -247,7 +405,8 @@ class XaviStorage:
                     """
                     SELECT m.id, m.title, m.profile, m.started_at, m.ended_at,
                            length(m.summary_md) > 0 AS has_summary,
-                           (SELECT COUNT(*) FROM utterances u WHERE u.meeting_id = m.id) AS turn_count
+                           (SELECT COUNT(*) FROM utterances u WHERE u.meeting_id = m.id) AS turn_count,
+                           (SELECT COUNT(*) FROM suggestions s WHERE s.meeting_id = m.id) AS suggestion_count
                     FROM meetings m
                     ORDER BY m.started_at DESC
                     LIMIT ?
@@ -265,15 +424,47 @@ class XaviStorage:
                 "SELECT id, speaker, text, created_at FROM utterances WHERE meeting_id = ? ORDER BY rowid ASC",
                 (meeting_id,),
             ).fetchall()
+            suggs = conn.execute(
+                "SELECT id, question, how_to_say, what_to_say, source, citations_json, ttft_ms, created_at "
+                "FROM suggestions WHERE meeting_id = ? ORDER BY rowid ASC",
+                (meeting_id,),
+            ).fetchall()
             data = dict(row)
             data["utterances"] = [dict(u) for u in utts]
+            parsed_suggs = []
+            for s in suggs:
+                sd = dict(s)
+                try:
+                    sd["citations"] = json.loads(sd.pop("citations_json", "[]"))
+                except Exception:
+                    sd["citations"] = []
+                parsed_suggs.append(sd)
+            data["suggestions"] = parsed_suggs
             return data
 
     def delete_meeting(self, meeting_id: str) -> None:
         with self._lock, self._connect() as conn:
             conn.execute("DELETE FROM meetings WHERE id = ?", (meeting_id,))
 
-    # ---------------- Windowed Context Index (RAG) ----------------
+    # ---------------- Windowed Context Index & Hybrid Embeddings ----------------
+    def list_sources(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT s.id, s.name, s.kind, s.origin, s.updated_at,
+                       COUNT(c.id) AS chunk_count
+                FROM context_sources s
+                LEFT JOIN context_chunks c ON c.source_id = s.id
+                GROUP BY s.id
+                ORDER BY s.updated_at DESC, s.name ASC
+                """
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def delete_source(self, source_id: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM context_sources WHERE id = ?", (source_id,))
+
     def replace_source_chunks(
         self,
         source_id: str,
@@ -319,6 +510,40 @@ class XaviStorage:
         with self._lock, self._connect() as conn:
             conn.execute("DELETE FROM context_sources WHERE kind = ?", (kind,))
 
+    def get_chunks_missing_embeddings(
+        self, model: str, limit: int = 120
+    ) -> list[tuple[int, str]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT c.id, c.content
+                FROM context_chunks c
+                LEFT JOIN chunk_embeddings e ON e.chunk_id = c.id AND e.model = ?
+                WHERE e.chunk_id IS NULL
+                ORDER BY c.id DESC
+                LIMIT ?
+                """,
+                (model, limit),
+            ).fetchall()
+            return [(int(r["id"]), str(r["content"])) for r in rows]
+
+    def save_embeddings(self, model: str, pairs: list[tuple[int, list[float]]]) -> int:
+        if not pairs:
+            return 0
+        rows = []
+        for chunk_id, vec in pairs:
+            arr = np.asarray(vec, dtype=np.float32)
+            norm = float(np.linalg.norm(arr))
+            if norm > 0:
+                arr = arr / norm
+            rows.append((chunk_id, model, int(arr.shape[0]), arr.tobytes()))
+        with self._lock, self._connect() as conn:
+            conn.executemany(
+                "INSERT OR REPLACE INTO chunk_embeddings(chunk_id, model, dim, vector) VALUES (?, ?, ?, ?)",
+                rows,
+            )
+        return len(rows)
+
     def search_chunks(
         self, query: str, limit: int = 4, max_chars: int = 5000
     ) -> list[dict[str, Any]]:
@@ -328,7 +553,7 @@ class XaviStorage:
         with self._lock, self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT c.label, c.start_line, c.content, s.name, s.kind,
+                SELECT c.id, c.label, c.start_line, c.content, s.name, s.kind,
                        bm25(chunks_fts) AS rank
                 FROM chunks_fts f
                 JOIN context_chunks c ON c.id = f.rowid
@@ -348,6 +573,7 @@ class XaviStorage:
                 break
             results.append(
                 {
+                    "id": int(r["id"]),
                     "source": r["name"],
                     "kind": r["kind"],
                     "label": r["label"],
@@ -359,3 +585,83 @@ class XaviStorage:
             if len(results) >= limit:
                 break
         return results
+
+    def hybrid_search_chunks(
+        self,
+        query: str,
+        query_vec: list[float] | None = None,
+        model: str = "",
+        limit: int = 4,
+        max_chars: int = 5000,
+    ) -> list[dict[str, Any]]:
+        """Combines FTS5 BM25 and cosine embedding similarity using Reciprocal Rank Fusion (RRF)."""
+        fts_hits = self.search_chunks(query, limit=limit * 3, max_chars=max_chars * 4)
+        if not query_vec or not model:
+            return fts_hits[:limit]
+
+        q = np.asarray(query_vec, dtype=np.float32)
+        q_norm = float(np.linalg.norm(q))
+        if q_norm == 0:
+            return fts_hits[:limit]
+        q = q / q_norm
+        dim = int(q.shape[0])
+
+        vec_candidates: list[tuple[float, dict[str, Any]]] = []
+        with self._lock, self._connect() as conn:
+            emb_rows = conn.execute(
+                """
+                SELECT c.id, c.label, c.start_line, c.content, s.name, s.kind, e.vector
+                FROM chunk_embeddings e
+                JOIN context_chunks c ON c.id = e.chunk_id
+                JOIN context_sources s ON s.id = c.source_id
+                WHERE e.model = ? AND e.dim = ?
+                """,
+                (model, dim),
+            ).fetchall()
+
+        if not emb_rows:
+            return fts_hits[:limit]
+
+        for r in emb_rows:
+            vec = np.frombuffer(r["vector"], dtype=np.float32)
+            score = float(np.dot(q, vec))
+            if score >= 0.25:
+                vec_candidates.append(
+                    (
+                        score,
+                        {
+                            "id": int(r["id"]),
+                            "source": r["name"],
+                            "kind": r["kind"],
+                            "label": r["label"],
+                            "startLine": r["start_line"],
+                            "content": r["content"],
+                        },
+                    )
+                )
+        vec_candidates.sort(key=lambda x: x[0], reverse=True)
+        vec_hits = [item for _, item in vec_candidates[: limit * 3]]
+
+        rrf_scores: dict[int, float] = {}
+        by_id: dict[int, dict[str, Any]] = {}
+        for rank, item in enumerate(fts_hits):
+            cid = item["id"]
+            by_id[cid] = item
+            rrf_scores[cid] = rrf_scores.get(cid, 0.0) + 1.0 / (60.0 + rank + 1.0)
+        for rank, item in enumerate(vec_hits):
+            cid = item["id"]
+            by_id[cid] = item
+            rrf_scores[cid] = rrf_scores.get(cid, 0.0) + 1.0 / (60.0 + rank + 1.0)
+
+        ranked = sorted(rrf_scores.items(), key=lambda kv: kv[1], reverse=True)
+        out: list[dict[str, Any]] = []
+        total = 0
+        for cid, _ in ranked:
+            item = by_id[cid]
+            if total + len(item["content"]) > max_chars and out:
+                break
+            out.append(item)
+            total += len(item["content"])
+            if len(out) >= limit:
+                break
+        return out

@@ -7,7 +7,9 @@
   "scripts": {
     "dev": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && tsc -p tsconfig.electron.json && electron .\"",
     "build": "tsc --noEmit && vite build && tsc -p tsconfig.electron.json",
+    "test": "vitest run",
     "start": "npm run build && electron .",
+    "build:sidecar": "backend\\.venv\\Scripts\\pyinstaller backend/xavi_sidecar.spec --distpath dist-sidecar",
     "pack:win": "npm run build && electron-builder --win"
   },
   "build": {
@@ -52,6 +54,7 @@
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@types/node": "^26.6.12",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",
@@ -60,6 +63,7 @@
     "electron-builder": "^26.18.0",
     "typescript": "^5.7.3",
     "vite": "^6.1.0",
+    "vitest": "^5.1.2",
     "wait-on": "^8.0.2"
   }
 }

@@ -1,10 +1,10 @@
-"""Xavi AI Engine: Unified Gemini/Ollama streaming, context grounding, and meeting intelligence."""
+"""Xavi AI Engine: Natural human-sounding interview & meeting coaching across Gemini, Ollama, and OpenAI-Compatible."""
 
 import asyncio
 import re
 from typing import AsyncGenerator
 
-from llm_providers import GeminiProvider, LLMProvider, OllamaProvider
+from llm_providers import GeminiProvider, LLMProvider, OllamaProvider, OpenAICompatibleProvider
 from logger import setup_logger
 from retrieval import (
     collect_git_context,
@@ -15,18 +15,39 @@ from retrieval import (
 logger = setup_logger("xavi.ai")
 
 TONE_INSTRUCTIONS = {
-    "conversational": "Natural, relaxed spoken English — use contractions (we're, it's, didn't), short clauses, and everyday words like talking to a teammate.",
-    "confident": "Crisp, grounded, and decisive — answer in the first 8 words, skip hedging, and own the tradeoff.",
-    "technical": "Sharp engineering peer — name exact mechanisms and tradeoffs plainly without sounding like a textbook.",
-    "collaborative": "Warm, open, and constructive — validate their point briefly, share yours, and invite alignment.",
+    "conversational": (
+        "Relaxed, sharp, and human — talk the way a confident engineer talks to a teammate over coffee. "
+        "Use natural contractions (we're, it's, didn't, that's), short spoken sentences, and plain words."
+    ),
+    "confident": (
+        "Calm, clear, and direct — lead with the answer in the first sentence, skip hedging, "
+        "and calmly own the tradeoff without sounding abrupt or stiff."
+    ),
+    "technical": (
+        "Technically sharp but effortless to listen to — name the real mechanism and tradeoff in plain speech, "
+        "never read off textbook definitions or stack acronyms just to sound smart."
+    ),
+    "collaborative": (
+        "Warm, thoughtful, and open — acknowledge their angle briefly in natural words, "
+        "share the reasoning clearly, and keep the door open for feedback."
+    ),
 }
 
 PROFILE_INSTRUCTIONS = {
-    "general": "General meeting: sound like an engaged human teammate. Keep it clear and conversational.",
-    "standup": "Daily standup: 1-2 short punchy sentences covering progress, blockers, and next step.",
-    "pr_review": "Code / PR review: explain the 'why' behind your approach, the key tradeoff, and how it's verified.",
-    "client": "Client / stakeholder call: focus on outcome, clarity, and timeline confidence without internal jargon.",
-    "interview": "Interview / deep dive: lead with the direct answer, then give one concrete reason or example.",
+    "general": "General meeting: sound like an engaged, clear-thinking colleague. Direct and easy to listen to.",
+    "standup": "Daily standup: 1-2 short natural sentences covering what moved, anything blocking you, and what's next.",
+    "pr_review": (
+        "Code / PR review: talk through the real problem first, how the fix works in plain words, "
+        "the main tradeoff you thought about, and how you tested it."
+    ),
+    "client": (
+        "Client / stakeholder call: speak in clear outcomes, expectations, and confidence — skip internal plumbing unless asked."
+    ),
+    "interview": (
+        "Technical interview: sound like a calm, experienced engineer thinking out loud — NOT reading a cheat sheet. "
+        "Give the plain-English answer first, explain how it actually works with a concrete example or mechanism, "
+        "and mention one honest tradeoff or edge case. Keep the flow smooth and conversational — zero textbook stiffness."
+    ),
 }
 
 _WHAT_MARKER_RE = re.compile(r"\*{0,2}WHAT_TO_SAY\s*:\*{0,2}", re.IGNORECASE)
@@ -34,7 +55,7 @@ _HOW_PREFIX_RE = re.compile(r"\*{0,2}HOW_TO_SAY\s*:\*{0,2}", re.IGNORECASE)
 
 
 class MeetingAIEngine:
-    """Orchestrates live spoken coaching, brief compilation, history compression, and summaries."""
+    """Orchestrates live spoken coaching, brief compilation, live insights, compression, and summaries."""
 
     def __init__(
         self,
@@ -42,10 +63,16 @@ class MeetingAIEngine:
         provider: str = "gemini",
         ollama_url: str = "http://localhost:11434",
         ollama_model: str = "llama3.2",
+        openai_base_url: str = "https://api.groq.com/openai/v1",
+        openai_api_key: str = "",
+        openai_model: str = "llama-3.3-70b-versatile",
     ) -> None:
         self.gemini = GeminiProvider(api_key=api_key)
         self.ollama = OllamaProvider(base_url=ollama_url, model=ollama_model)
-        self.provider = provider if provider in ("gemini", "ollama") else "gemini"
+        self.openai = OpenAICompatibleProvider(
+            base_url=openai_base_url, api_key=openai_api_key, model=openai_model
+        )
+        self.provider = provider if provider in ("gemini", "ollama", "openai") else "gemini"
 
     @property
     def api_key(self) -> str:
@@ -53,6 +80,11 @@ class MeetingAIEngine:
 
     def set_api_key(self, api_key: str) -> None:
         self.gemini.update_api_key(api_key)
+
+    def set_openai_config(
+        self, *, base_url: str | None = None, api_key: str | None = None, model: str | None = None
+    ) -> None:
+        self.openai.update(base_url=base_url, api_key=api_key, model=model)
 
     @property
     def ollama_model(self) -> str:
@@ -67,8 +99,16 @@ class MeetingAIEngine:
         return self.gemini.is_available
 
     @property
+    def has_openai_key(self) -> bool:
+        return self.openai.is_available
+
+    @property
     def active_provider(self) -> LLMProvider:
-        return self.ollama if self.provider == "ollama" else self.gemini
+        if self.provider == "ollama":
+            return self.ollama
+        if self.provider == "openai":
+            return self.openai
+        return self.gemini
 
     @property
     def is_ready(self) -> bool:
@@ -76,6 +116,15 @@ class MeetingAIEngine:
 
     async def list_ollama_models(self) -> list[str]:
         return await self.ollama.list_models()
+
+    async def embed_texts(self, texts: list[str]) -> tuple[str, list[list[float]]]:
+        """Tries the active provider's embedding endpoint; returns ('', []) if unsupported."""
+        model, vecs = await self.active_provider.embed_texts(texts)
+        if vecs:
+            return (model, vecs)
+        if self.provider != "gemini" and self.gemini.is_available:
+            return await self.gemini.embed_texts(texts)
+        return ("", [])
 
     async def compile_brief(
         self, repo_path: str, extra_notes: str = ""
@@ -116,6 +165,74 @@ class MeetingAIEngine:
         )
         return (text, f"{self.active_provider.name}-brief")
 
+    def build_system_prompt(
+        self,
+        tone: str,
+        profile: str,
+        concise: bool,
+        merged_context: str,
+        running_summary: str = "",
+    ) -> str:
+        tone_desc = TONE_INSTRUCTIONS.get(tone, TONE_INSTRUCTIONS["conversational"])
+        profile_desc = PROFILE_INSTRUCTIONS.get(profile, PROFILE_INSTRUCTIONS["general"])
+        length_rule = (
+            "Keep it to 1-2 tight, natural spoken sentences (under 30 words)."
+            if concise
+            else "Aim for 2-4 crisp, easy-to-say-aloud sentences (about 12-20 seconds spoken). Never ramble."
+        )
+
+        prompt = (
+            "You are Xavi, whispering the EXACT words the user can say out loud right now.\n"
+            f"Context: {profile_desc}\n"
+            f"Voice: {tone_desc}\n\n"
+            "STEP 1 — ANSWER THE REAL QUESTION:\n"
+            "- Read the question carefully, including minor typos or speech-to-text slips (e.g. 'what is API meet?' means 'what does API mean?').\n"
+            "- Not every question is about the optional reference notes:\n"
+            "  * Small talk / greetings: reply warmly and briefly like a normal person. Never shoehorn in your project or PR.\n"
+            "  * General concepts & interview questions (e.g. 'what is an API?', 'how does caching work?', 'REST vs gRPC'): answer THAT question clearly, technically accurately, and naturally — do NOT drag in the notes just because a common word overlaps.\n"
+            "  * Questions about the user's actual work, code, PR, or meeting brief: answer specifically using the notes — the real problem, how the fix works, and the tradeoff.\n"
+            "- Never invent facts about the user's project that aren't in the notes.\n\n"
+            "STEP 2 — SOUND LIKE A SHARP HUMAN, NOT A TEXTBOOK (CRITICAL):\n"
+            "- Explain the idea first in plain words, then slide in the technical reason or tradeoff naturally — like someone who actually understands it deeply explaining it to a peer.\n"
+            "- Avoid stiff, clunky, overly techy phrasing. Don't chain buzzwords or acronyms together without plain meaning.\n"
+            "- Use natural rhythm: contractions (it's, we're, didn't, you'd, that's), simple verbs (keeps, avoids, splits, drops, checks), and brief conversational bridges ('The catch is...', 'What bit us before was...', 'Basically...'). Vary your openings.\n"
+            "- In technical interviews, weave in substance smoothly — answer directly, show how it actually behaves under the hood in everyday language, and drop one real tradeoff or edge case.\n"
+            "- BANNED CLUNKY / AI PHRASES: 'primarily', 'essentially', 'cleanly', 'centrally', 'successfully', 'seamlessly', 'robust', 'leverage', 'utilize', 'furthermore', 'it is worth noting', 'at a high level', 'under the hood' (don't overuse), 'dedicated layer', 'fully on track', 'delighted to', 'I appreciate you asking', 'scalable architecture', 'optimal solution', 'ensuring consistency'.\n"
+            "- Never announce structure ('First...', 'Second...', 'In summary...').\n"
+            f"- {length_rule} Plain text only — no markdown, no bullets, no backticks, no wrapping quotes.\n\n"
+            "CONTRASTING EXAMPLES:\n"
+            "1) Small talk — \"Hey, how's it going?\"\n"
+            "HOW_TO_SAY: Warm and brief — match their energy.\n"
+            "WHAT_TO_SAY:\n"
+            "Doing good, thanks! How's your week going?\n\n"
+            "2) General technical question — \"Can you explain what an API is?\"\n"
+            "HOW_TO_SAY: Keep it plain with a quick everyday comparison.\n"
+            "WHAT_TO_SAY:\n"
+            "An API is just the agreed way two pieces of software talk to each other. Like ordering from a menu — your app asks for specific data or an action, and the server sends back the result without you needing to know how it built it.\n\n"
+            "3) Clunky vs. human technical interview answer — \"Why use a cache with a TTL instead of invalidating on every write?\"\n"
+            "BAD (stiff/techy): \"Employing a TTL-based caching strategy primarily simplifies distributed state management by avoiding synchronous invalidation overhead, thereby optimizing throughput while accepting eventual consistency.\"\n"
+            "GOOD (human + technically sharp):\n"
+            "HOW_TO_SAY: Lead with why invalidation is tricky, then own the staleness tradeoff.\n"
+            "WHAT_TO_SAY:\n"
+            "Manual invalidation gets messy fast once multiple paths update the same data — it's really easy to miss one and leave stale rows stuck forever. A short TTL keeps the logic dead simple because data cleans itself up, and the tradeoff is just deciding how many seconds of slightly old data users can tolerate.\n\n"
+            "4) Project-specific — \"Why did you add a check before updating status?\"\n"
+            "HOW_TO_SAY: Name the bug you saw, then the plain fix.\n"
+            "WHAT_TO_SAY:\n"
+            "Fast back-to-back toggles could finish out of order and overwrite newer state with an older one. Checking the observed version first makes sure we only apply updates the controller has actually caught up to.\n\n"
+            "OUTPUT FORMAT (exact markers, no markdown bolding):\n"
+            "HOW_TO_SAY: one short coaching cue tailored ONLY to delivering the answer to their actual question\n"
+            "WHAT_TO_SAY:\n"
+            "<the exact natural words to say aloud>\n"
+        )
+        if merged_context.strip():
+            prompt += (
+                "\n=== OPTIONAL REFERENCE NOTES (USE ONLY IF THE QUESTION IS ABOUT THIS PROJECT/MEETING) ===\n"
+                f"{merged_context.strip()}\n"
+            )
+        if running_summary.strip():
+            prompt += f"\n=== EARLIER IN THIS MEETING ===\n{running_summary.strip()}\n"
+        return prompt
+
     async def stream_answer(
         self,
         question: str,
@@ -132,69 +249,22 @@ class MeetingAIEngine:
         """Streams (how_to_say, what_to_say_delta) from active LLMProvider."""
         if not self.is_ready:
             yield (
-                "Add a Gemini API key in Settings or switch provider to Ollama.",
+                "Configure an AI provider key in Settings (Gemini, Groq/OpenAI-compatible, or Ollama).",
                 "No AI provider configured yet.",
             )
             return
 
-        tone_desc = TONE_INSTRUCTIONS.get(tone, TONE_INSTRUCTIONS["conversational"])
-        profile_desc = PROFILE_INSTRUCTIONS.get(profile, PROFILE_INSTRUCTIONS["general"])
-        length_rule = (
-            "Write in 1-2 ultra-short, punchy spoken sentences (under 30 words)."
-            if concise
-            else "Write in natural, spoken English (2-4 short sentences, easy to read aloud)."
-        )
         history = "\n".join(recent_transcript[-10:]) if recent_transcript else "(none yet)"
-
         merged_context_parts = [p.strip() for p in (context, retrieved_context) if p and p.strip()]
         merged_context = "\n\n".join(merged_context_parts)
 
-        system_prompt = (
-            "You are Xavi, whispering the EXACT words the user can say out loud right now in a live meeting.\n"
-            f"Meeting type: {profile_desc}\n"
-            f"Tone & style: {tone_desc}\n\n"
-            "STEP 1 — UNDERSTAND THE REAL QUESTION (CRITICAL):\n"
-            "- Read the question carefully, including minor typos or speech-to-text slips (for example, 'what is API meet?' clearly means 'what does API mean?').\n"
-            "- NOT every question is about the reference notes below:\n"
-            "  * Small talk / greetings (e.g., 'hey, how are you?'): reply warmly and briefly as a person. Do NOT pitch your project or PR unless they asked about your work/status.\n"
-            "  * General knowledge / conceptual questions (e.g., 'what is an API?', 'explain caching', 'REST vs GraphQL'): explain the concept clearly, accurately, and in plain spoken English (a quick everyday analogy helps). Do NOT drag in the reference notes just because a generic word like 'API', 'state', or 'server' overlaps.\n"
-            "  * Questions about the user's work, project, code, PR, or meeting topic: answer specifically and concretely using the reference notes — explain what problem it solves, how it works, and the key detail or tradeoff.\n"
-            "- Never invent project facts that aren't in the reference notes. For general questions, answer directly from general knowledge.\n\n"
-            "HOW REAL HUMANS SPEAK IN MEETINGS:\n"
-            "- Directly answer what they actually asked in the very first sentence — never dodge, summarize blindly, or give a vague pitch.\n"
-            "- Sound natural talking live: use contractions (we're, it's, that's, didn't, don't), short clauses, and everyday words.\n"
-            "- BANNED ROBOTIC WORDS/PHRASES: 'primarily', 'cleanly', 'centrally', 'successfully', 'fully on track', 'dedicated layer', 'leverage', 'utilize', 'furthermore', 'delighted to', 'I appreciate you asking'.\n"
-            f"- {length_rule} Plain text only — no markdown, no bullet lists, no code backticks, no quotation marks around the whole reply.\n\n"
-            "CONTRASTING EXAMPLES:\n"
-            "1) Small talk — \"Hey, how's it going?\"\n"
-            "HOW_TO_SAY: Warm and brief — match their energy.\n"
-            "WHAT_TO_SAY:\n"
-            "Doing good, thanks! How's your week going?\n\n"
-            "2) General concept — \"Can you explain what an API is?\"\n"
-            "HOW_TO_SAY: Keep it simple with a quick everyday analogy.\n"
-            "WHAT_TO_SAY:\n"
-            "An API is basically a contract that lets two apps talk to each other. Think of it like a waiter at a restaurant — you order from the menu, the waiter tells the kitchen, and brings back the result without you needing to see how the kitchen works.\n\n"
-            "3) Project-specific — \"Why did we move auth into middleware?\"\n"
-            "HOW_TO_SAY: Lead with the problem it solved, then the key tradeoff.\n"
-            "WHAT_TO_SAY:\n"
-            "Each route was duplicating token checks, so bugs kept sneaking in. Pulling it into one middleware keeps the rules in one place, and the main tradeoff is just making sure public routes explicitly opt out.\n\n"
-            "OUTPUT FORMAT (exact markers, no markdown bolding):\n"
-            "HOW_TO_SAY: one short coaching cue tailored ONLY to the actual question asked\n"
-            "WHAT_TO_SAY:\n"
-            "<the exact natural words to say aloud>\n"
+        system_prompt = self.build_system_prompt(
+            tone, profile, concise, merged_context, running_summary
         )
-        if merged_context_parts:
-            system_prompt += (
-                "\n=== OPTIONAL REFERENCE NOTES (USE ONLY IF THE QUESTION IS ABOUT THIS PROJECT/MEETING) ===\n"
-                f"{merged_context}\n"
-            )
-        if running_summary.strip():
-            system_prompt += f"\n=== EARLIER IN THIS MEETING ===\n{running_summary.strip()}\n"
-
         user_prompt = (
             f"Recent conversation:\n{history}\n\n"
             f"They just said:\n\"{question}\"\n\n"
-            "Answer THAT exact question naturally right now."
+            "Give me the exact natural, clear spoken answer to say right now."
         )
 
         buffer = ""
@@ -221,7 +291,7 @@ class MeetingAIEngine:
                 after = buffer[match.end() :]
                 if not sent_how:
                     how = _HOW_PREFIX_RE.sub("", before).strip(" \r\n*-")
-                    yield (how or "Keep it conversational and lead with the main point.", None)
+                    yield (how or "Keep it natural and lead with the direct answer.", None)
                     sent_how = True
                 in_what = True
                 cleaned_after = after.lstrip("\r\n ")
@@ -231,7 +301,26 @@ class MeetingAIEngine:
 
         if not in_what and buffer:
             cleaned = _HOW_PREFIX_RE.sub("", buffer).strip()
-            yield ("Keep it conversational and lead with the main point.", cleaned)
+            yield ("Keep it natural and lead with the direct answer.", cleaned)
+
+    async def extract_live_insights(
+        self, transcript_lines: list[str], previous_insights: str = ""
+    ) -> str:
+        """Incrementally extracts crisp decisions, action items, and open questions during a call."""
+        if not self.is_ready or not transcript_lines:
+            return previous_insights
+        joined = "\n".join(transcript_lines[-16:])
+        prompt = (
+            "Update this live meeting scratchpad with ONLY concrete decisions, action items (who/what), "
+            "or open questions mentioned so far. Max 5 short markdown bullets total. "
+            "If nothing concrete was decided yet, return the previous list unchanged.\n\n"
+            f"Previous scratchpad:\n{previous_insights or '(none yet)'}\n\n"
+            f"Latest transcript lines:\n{joined}\n"
+        )
+        res = await self.active_provider.generate_text(
+            prompt, temperature=0.15, thinking_budget=0
+        )
+        return res.strip() or previous_insights
 
     async def compress_history(
         self, lines: list[str], previous_summary: str = ""
@@ -254,7 +343,7 @@ class MeetingAIEngine:
         if not transcript_lines:
             return "No meeting transcript recorded yet. Start listening during a call to generate notes."
         if not self.is_ready:
-            return "No AI provider configured. Add a Gemini API key or switch to Ollama."
+            return "No AI provider configured. Add a Gemini/OpenAI-compatible key or switch to Ollama."
 
         joined = "\n".join(transcript_lines)
         if len(joined) > 24000:

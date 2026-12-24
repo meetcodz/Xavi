@@ -5,7 +5,7 @@ import { useCopilotSocket } from '../wsClient';
 import { useSmoothText } from '../useSmoothText';
 
 export function OverlayView() {
-  const { connected, backendState, transcripts, answer, send } = useCopilotSocket();
+  const { connected, backendState, transcripts, answer, answerHistory, send } = useCopilotSocket();
   const smooth = useSmoothText(answer.whatToSay, answer.isStreaming, answer.id);
   const [overlayState, setOverlayState] = useState<OverlayState>({
     isClickThrough: true,
@@ -13,6 +13,23 @@ export function OverlayView() {
   });
   const [followUp, setFollowUp] = useState('');
   const [copiedReply, setCopiedReply] = useState(false);
+  const [historyIdx, setHistoryIdx] = useState<number | null>(null);
+
+  // Snap back to live reply whenever a new answer starts streaming
+  useEffect(() => {
+    setHistoryIdx(null);
+  }, [answer.id]);
+
+  const viewedAnswer =
+    historyIdx !== null && answerHistory[historyIdx]
+      ? answerHistory[historyIdx]
+      : null;
+  const displayText = viewedAnswer ? viewedAnswer.whatToSay : smooth.text;
+  const displayHow = viewedAnswer ? viewedAnswer.howToSay : answer.howToSay;
+  const displaySource = viewedAnswer ? viewedAnswer.source : answer.source;
+  const displayCitations = viewedAnswer ? viewedAnswer.citations : answer.citations;
+  const displayTtft = viewedAnswer ? viewedAnswer.ttftMs : answer.ttftMs;
+  const isLiveRevealing = !viewedAnswer && smooth.isRevealing;
 
   // Sync adjustable glass opacity & font size from localStorage across windows
   useEffect(() => {
@@ -122,37 +139,33 @@ export function OverlayView() {
               : 'Idle — start listening in Prep'}
           </div>
           <div className="hud-question-pill">
-            {smooth.isRevealing
-              ? answer.source === 'context'
+            {isLiveRevealing
+              ? displaySource === 'context'
                 ? 'Xavi · Context...'
-                : answer.source === 'screen'
+                : displaySource === 'screen'
                 ? 'Xavi · Screen...'
-                : answer.source === 'general'
+                : displaySource === 'general'
                 ? 'Xavi · General...'
                 : 'Thinking...'
-              : answer.source === 'context' && smooth.text
-              ? 'Xavi · Context'
-              : answer.source === 'screen' && smooth.text
-              ? 'Xavi · Screen'
-              : answer.source === 'general' && smooth.text
-              ? 'Xavi · General'
+              : displayText
+              ? `Xavi · ${displaySource === 'context' ? 'Context' : displaySource === 'screen' ? 'Screen' : displaySource === 'general' ? 'General' : 'Fast'}${displayTtft ? ` · ${displayTtft}ms` : ''}`
               : 'What should I say?'}
           </div>
         </div>
 
-        {answer.howToSay && <div className="hud-how-cue">{answer.howToSay}</div>}
+        {displayHow && <div className="hud-how-cue">{displayHow}</div>}
 
         <div className="hud-answer-text">
-          {smooth.text ||
+          {displayText ||
             (answer.isStreaming
               ? ''
               : 'When the other person asks something, your natural spoken response grounded in your context will appear here.')}
-          {smooth.isRevealing && <span className="hud-caret" />}
+          {isLiveRevealing && <span className="hud-caret" />}
         </div>
 
-        {!smooth.isRevealing && answer.citations.length > 0 && (
+        {!isLiveRevealing && displayCitations.length > 0 && (
           <div className="hud-citations">
-            {answer.citations.map((c) => (
+            {displayCitations.map((c) => (
               <span key={c} className="hud-citation-chip">
                 {c}
               </span>
@@ -250,7 +263,40 @@ export function OverlayView() {
         </div>
 
         <div className="hud-tool-group">
-          {answer.whatToSay && !smooth.isRevealing && (
+          {answerHistory.length > 1 && (
+            <div className="hud-stepper" title="Browse recent suggestions">
+              <button
+                className="hud-icon-btn"
+                style={{ width: 18, height: 20 }}
+                aria-label="Previous reply"
+                onClick={() =>
+                  setHistoryIdx((prev) => {
+                    const cur = prev === null ? answerHistory.length - 1 : prev;
+                    return Math.max(0, cur - 1);
+                  })
+                }
+              >
+                ‹
+              </button>
+              <span>
+                {(historyIdx === null ? answerHistory.length : historyIdx + 1)}/{answerHistory.length}
+              </span>
+              <button
+                className="hud-icon-btn"
+                style={{ width: 18, height: 20 }}
+                aria-label="Next reply"
+                onClick={() =>
+                  setHistoryIdx((prev) => {
+                    if (prev === null || prev >= answerHistory.length - 1) return null;
+                    return prev + 1;
+                  })
+                }
+              >
+                ›
+              </button>
+            </div>
+          )}
+          {displayText && !isLiveRevealing && (
             <>
               <button
                 className="hud-icon-btn"
@@ -258,7 +304,7 @@ export function OverlayView() {
                 onClick={() =>
                   send({
                     type: 'trigger_answer',
-                    question: answer.question,
+                    question: viewedAnswer ? viewedAnswer.question : answer.question,
                     mode: backendState.defaultMode,
                     concise: true,
                   })
@@ -271,7 +317,7 @@ export function OverlayView() {
                 className="hud-icon-btn"
                 style={{ width: 'auto', padding: '0 6px', fontSize: 11.5 }}
                 onClick={async () => {
-                  await navigator.clipboard.writeText(answer.whatToSay);
+                  await navigator.clipboard.writeText(displayText);
                   setCopiedReply(true);
                   setTimeout(() => setCopiedReply(false), 1500);
                 }}
