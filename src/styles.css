@@ -669,46 +669,39 @@ textarea {
   color: #fecaca;
 }
 
-/* Status pills & live indicator */
-.status-pill {
+/* Header status text (quiet, no glowing dots or pills) */
+.header-status {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-  font-weight: 500;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: var(--bg-surface);
-  color: var(--text-secondary);
-  border: 1px solid var(--border-subtle);
+  gap: 10px;
+  font-size: 12px;
+  font-weight: 450;
   white-space: nowrap;
 }
 
-.status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--text-muted);
-  flex-shrink: 0;
+.header-status-text {
+  color: var(--text-secondary);
 }
 
-.status-pill.connected .status-dot {
-  background: var(--ok-dot);
-  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.18);
+.header-status-muted {
+  color: var(--text-muted);
 }
 
-.status-pill.connected {
-  color: #d4d4d8;
-  border-color: var(--border-default);
+.header-status-link {
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 500;
+  font-family: inherit;
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
 }
 
-.status-pill.ready .status-dot {
-  background: #e4e4e7;
-}
-
-.status-pill.ready {
-  color: #d4d4d8;
-  border-color: var(--border-default);
+.header-status-link:hover {
+  color: #ffffff;
 }
 
 .signal-meter {

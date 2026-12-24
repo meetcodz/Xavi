@@ -9,9 +9,11 @@ describe('Xavi UI & configuration sanity', () => {
     expect(html).not.toContain('fonts.googleapis.com');
   });
 
-  it('ships monochrome graphite CSS tokens and stepper styles', () => {
+  it('ships monochrome graphite CSS tokens without glowing status-dot pills', () => {
     const css = readFileSync(resolve(__dirname, '../styles.css'), 'utf-8');
     expect(css).toContain('--bg-base: #0e0e10');
+    expect(css).toContain('.header-status');
+    expect(css).not.toContain('.status-dot');
     expect(css).toContain('.hud-stepper');
     expect(css).toContain('.source-row');
     expect(css).toContain('.profile-chip');

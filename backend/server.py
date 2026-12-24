@@ -118,6 +118,7 @@ class CopilotHub:
         self._cached_speaker_devices: list[dict] = []
         self._cached_mic_devices: list[dict] = []
         self._cached_ollama_models: list[str] = []
+        self._git_ctx_cache: tuple[str, float, str] = ("", 0.0, "")
 
         self.whisper_holder = SharedWhisperHolder()
         self.whisper_holder.configure(model_name=self.whisper_model)
@@ -413,6 +414,18 @@ class CopilotHub:
             except Exception as exc:
                 logger.warning("History compression failed: %s", exc)
 
+    def _get_cached_git_context(self) -> str:
+        """Returns cached git diff context (30s TTL) to avoid spawning 6+ git processes per question."""
+        if not self.repo_path or not os.path.isdir(self.repo_path):
+            return ""
+        cached_repo, cached_ts, cached_val = self._git_ctx_cache
+        now = time.monotonic()
+        if cached_repo == self.repo_path and (now - cached_ts) < 30.0:
+            return cached_val
+        val = collect_git_context(self.repo_path)[:1800]
+        self._git_ctx_cache = (self.repo_path, now, val)
+        return val
+
     async def _build_retrieved_context(self, question: str, mode: str) -> tuple[str, str, list[str]]:
         """Returns (brief_context, retrieved_snippets, citations) scoped to query intent."""
         if mode != "context":
@@ -437,7 +450,9 @@ class CopilotHub:
             emb_model = ""
             if self.use_hybrid_embeddings and self.ai.is_ready:
                 try:
-                    emb_model, vecs = await self.ai.embed_texts([question])
+                    emb_model, vecs = await asyncio.wait_for(
+                        self.ai.embed_texts([question]), timeout=1.0
+                    )
                     if vecs:
                         query_vec = vecs[0]
                 except Exception as exc:
@@ -448,24 +463,24 @@ class CopilotHub:
                 question,
                 query_vec,
                 emb_model,
-                4,
-                4800,
+                3,
+                3200,
             )
             if hits:
                 for h in hits:
                     citations.append(h["label"])
                     blocks.append(f"### {h['label']}\n{h['content']}")
             elif self.repo_path and os.path.isdir(self.repo_path) and (is_project_q or len(terms) >= 2):
-                fallback = await asyncio.to_thread(retrieve_windowed_code, self.repo_path, question)
+                fallback = await asyncio.to_thread(retrieve_windowed_code, self.repo_path, question, 3200)
                 if fallback:
                     blocks.append(fallback)
                     citations.append("repo-match")
 
         if is_project_q and self.repo_path and os.path.isdir(self.repo_path):
-            git_ctx = (await asyncio.to_thread(collect_git_context, self.repo_path))[:3200]
+            git_ctx = await asyncio.to_thread(self._get_cached_git_context)
             if git_ctx:
                 blocks.append(git_ctx)
-        return (self.context, "\n\n".join(blocks), citations[:4])
+        return (self.context[:4500], "\n\n".join(blocks), citations[:3])
 
     async def trigger_answer(
         self,
@@ -687,13 +702,17 @@ def create_app(hub_instance: CopilotHub | None = None) -> FastAPI:
                     )
 
                 elif mtype == "set_context":
-                    active_hub.context = str(msg.get("context", ""))
+                    new_context = str(msg.get("context", ""))
+                    context_changed = new_context != active_hub.context
+                    active_hub.context = new_context
                     active_hub.tone = str(msg.get("tone", "conversational"))
                     active_hub.profile = str(msg.get("profile", "general"))
                     active_hub.meeting_title = str(msg.get("meetingTitle", active_hub.meeting_title))
                     new_repo = str(msg.get("repoPath", ""))
                     repo_changed = new_repo != active_hub.repo_path
                     active_hub.repo_path = new_repo
+                    if repo_changed:
+                        active_hub._git_ctx_cache = ("", 0.0, "")
                     if msg.get("defaultMode") in ("context", "fast"):
                         active_hub.default_mode = msg["defaultMode"]
                     if msg.get("autoTriggerMode") in ("questions", "always", "manual"):
@@ -729,7 +748,7 @@ def create_app(hub_instance: CopilotHub | None = None) -> FastAPI:
                         active_hub.mic_capture.device_index = active_hub.mic_device_index
                     active_hub._save_config()
                     active_hub._sync_stt_settings()
-                    if active_hub.context.strip():
+                    if context_changed and active_hub.context.strip():
                         await asyncio.to_thread(
                             index_document_text,
                             active_hub.storage,
@@ -739,7 +758,8 @@ def create_app(hub_instance: CopilotHub | None = None) -> FastAPI:
                         )
                     if repo_changed and new_repo and os.path.isdir(new_repo):
                         await asyncio.to_thread(index_repository, active_hub.storage, new_repo)
-                    active_hub._schedule_embeddings_backfill()
+                    if context_changed or repo_changed:
+                        active_hub._schedule_embeddings_backfill()
                     sources = await asyncio.to_thread(active_hub.storage.list_sources)
                     await active_hub.broadcast({"type": "sources_list", "sources": sources})
                     await active_hub.broadcast(active_hub.state_payload())
@@ -948,6 +968,8 @@ def create_app(hub_instance: CopilotHub | None = None) -> FastAPI:
                         )
                         try:
                             chunk_count = await asyncio.to_thread(index_repository, active_hub.storage, repo)
+                            active_hub._git_ctx_cache = ("", 0.0, "")
+                            asyncio.create_task(asyncio.to_thread(active_hub._get_cached_git_context))
                             active_hub._schedule_embeddings_backfill()
                             sources = await asyncio.to_thread(active_hub.storage.list_sources)
                             await active_hub.broadcast({"type": "sources_list", "sources": sources})

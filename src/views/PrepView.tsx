@@ -94,6 +94,10 @@ export function PrepView() {
   });
 
   const didHydrateRef = useRef(false);
+  const isDirtyRef = useRef(false);
+  const markDirty = () => {
+    isDirtyRef.current = true;
+  };
   useEffect(() => {
     if (!hydrated || didHydrateRef.current) return;
     didHydrateRef.current = true;
@@ -172,6 +176,7 @@ export function PrepView() {
   }, [tab, connected, historyQuery, send]);
 
   const handleSaveSettings = () => {
+    isDirtyRef.current = false;
     send({
       type: 'set_context',
       meetingTitle,
@@ -305,7 +310,7 @@ export function PrepView() {
 
   const handleTestQuestion = (mode: AnswerMode) => {
     if (!testQuestion.trim()) return;
-    handleSaveSettings();
+    if (isDirtyRef.current) handleSaveSettings();
     send({ type: 'trigger_answer', question: testQuestion.trim(), mode });
   };
 
@@ -354,14 +359,14 @@ export function PrepView() {
     URL.revokeObjectURL(url);
   };
 
-  const providerBadge =
+  const providerLabel =
     backendState.provider === 'ollama'
       ? `Ollama · ${backendState.ollamaModel}`
       : backendState.provider === 'openai'
-      ? `OpenAI-Compat · ${backendState.openaiModel}`
+      ? backendState.openaiModel
       : backendState.hasGeminiKey
-      ? 'Gemini Ready'
-      : 'Add API Key';
+      ? 'Gemini 2.5 Flash'
+      : '';
 
   return (
     <div className="prep-root">
@@ -375,15 +380,19 @@ export function PrepView() {
               <p>Real-time AI meeting assistant — private overlay, live notes &amp; context-aware replies.</p>
             </div>
           </div>
-          <div className="row">
-            <span className={`status-pill ${connected ? 'connected' : ''}`}>
-              <span className="status-dot" />
-              {connected ? 'Connected' : 'Connecting...'}
-            </span>
-            <span className={`status-pill ${backendState.aiReady ? 'ready' : ''}`}>
-              <span className="status-dot" />
-              {providerBadge}
-            </span>
+          <div className="header-status">
+            {!connected ? (
+              <span className="header-status-muted">Connecting…</span>
+            ) : providerLabel ? (
+              <span className="header-status-text">{providerLabel}</span>
+            ) : (
+              <button
+                className="header-status-link"
+                onClick={() => setTab('settings')}
+              >
+                Configure API key
+              </button>
+            )}
           </div>
         </div>
 
@@ -691,7 +700,10 @@ export function PrepView() {
               <textarea
                 placeholder="Paste your agenda, talking points, product facts, or drag & drop PDF, DOCX, Markdown, text files, or folders from File Explorer here."
                 value={contextText}
-                onChange={(e) => setContextText(e.target.value)}
+                onChange={(e) => {
+                  markDirty();
+                  setContextText(e.target.value);
+                }}
                 style={{ minHeight: 165 }}
               />
               <div className="row-nowrap">
@@ -915,7 +927,7 @@ export function PrepView() {
               <div className="settings-grid">
                 <label className="field-label">
                   Provider
-                  <select value={provider} onChange={(e) => setProvider(e.target.value as AIProvider)}>
+                  <select value={provider} onChange={(e) => { markDirty(); setProvider(e.target.value as AIProvider); }}>
                     <option value="gemini">Gemini Flash (Cloud)</option>
                     <option value="openai">OpenAI-Compatible (Groq / OpenRouter / LM Studio)</option>
                     <option value="ollama">Ollama (Local / Offline)</option>
@@ -962,7 +974,7 @@ export function PrepView() {
                 )}
                 <label className="field-label">
                   Meeting Type
-                  <select value={profile} onChange={(e) => setProfile(e.target.value as MeetingProfile)}>
+                  <select value={profile} onChange={(e) => { markDirty(); setProfile(e.target.value as MeetingProfile); }}>
                     <option value="general">General</option>
                     <option value="standup">Standup</option>
                     <option value="pr_review">Tech / PR Review</option>
@@ -972,7 +984,7 @@ export function PrepView() {
                 </label>
                 <label className="field-label">
                   Tone
-                  <select value={tone} onChange={(e) => setTone(e.target.value as TonePreset)}>
+                  <select value={tone} onChange={(e) => { markDirty(); setTone(e.target.value as TonePreset); }}>
                     <option value="conversational">Natural</option>
                     <option value="confident">Direct</option>
                     <option value="technical">Technical</option>

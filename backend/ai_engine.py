@@ -1,6 +1,7 @@
 """Xavi AI Engine: Natural human-sounding interview & meeting coaching across Gemini, Ollama, and OpenAI-Compatible."""
 
 import asyncio
+import os
 import re
 from typing import AsyncGenerator
 
@@ -271,11 +272,13 @@ class MeetingAIEngine:
         sent_how = False
         in_what = False
 
+        # Disable hidden thinking tokens by default on live spoken answers to cut TTFT from ~5s to <1s
+        live_thinking = int(os.getenv("XAVI_THINKING_BUDGET", "0"))
         async for text in self.active_provider.stream_chat(
             system_prompt,
             user_prompt,
             temperature=0.45,
-            thinking_budget=256,
+            thinking_budget=live_thinking,
             image_base64=image_base64,
         ):
             if not text:
