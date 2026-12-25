@@ -1,0 +1,538 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Xavi — Open-Source Alternative to Cluely</title>
+    <meta
+      name="description"
+      content="Xavi is a free, open-source AI meeting assistant for Windows. Hidden from screen sharing, unlimited local Whisper transcription, natural spoken coaching, and local SQLite meeting notes."
+    />
+    <meta property="og:title" content="Xavi — Open-Source Alternative to Cluely" />
+    <meta
+      property="og:description"
+      content="Quiet answers for live meetings. Screen-share-hidden glass overlay, unlimited local transcription, and bring-your-own AI."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content="assets/xavi-social-preview.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#0b0b0d" />
+    <link rel="icon" type="image/png" href="assets/xavi-icon.png" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="nav-inner">
+        <a class="brand" href="#top" aria-label="Xavi home">
+          <img src="assets/xavi-icon.png" alt="" width="24" height="24" />
+          <span>Xavi</span>
+        </a>
+
+        <nav class="nav-links" aria-label="Primary navigation">
+          <a href="#features">Features</a>
+          <a href="#compare">Compare</a>
+          <a href="#privacy">Privacy</a>
+          <a href="#shortcuts">Shortcuts</a>
+          <a href="#download">Install</a>
+        </nav>
+
+        <div class="nav-actions">
+          <a
+            class="nav-github"
+            href="https://github.com/meetcodz/Xavi"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            GitHub
+          </a>
+          <a class="btn btn-primary btn-sm" href="#download">Download</a>
+        </div>
+
+        <button
+          class="nav-menu-btn"
+          type="button"
+          id="menuToggle"
+          aria-expanded="false"
+          aria-controls="mobileNav"
+          aria-label="Toggle navigation menu"
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <line x1="4" y1="7" x2="20" y2="7" />
+            <line x1="4" y1="12" x2="20" y2="12" />
+            <line x1="4" y1="17" x2="20" y2="17" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="mobile-nav" id="mobileNav" hidden>
+        <a href="#features">Features</a>
+        <a href="#compare">Compare</a>
+        <a href="#privacy">Privacy</a>
+        <a href="#shortcuts">Shortcuts</a>
+        <a href="#download">Install</a>
+        <a href="https://github.com/meetcodz/Xavi" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </header>
+
+    <main id="main">
+      <!-- HERO -->
+      <section class="hero" id="top">
+        <div class="container">
+          <p class="eyebrow">Open-source alternative to Cluely &middot; Windows 10/11</p>
+          <h1 class="hero-title">Quiet answers for live meetings.</h1>
+          <p class="hero-lead">
+            A desktop meeting assistant that listens locally, skips small talk, and streams
+            natural talking points onto a borderless overlay hidden from screen sharing.
+            No call bots. No monthly stealth tier.
+          </p>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="#download">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+              Download for Windows
+            </a>
+            <a
+              class="btn btn-secondary"
+              href="https://github.com/meetcodz/Xavi"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              View source on GitHub
+            </a>
+          </div>
+          <p class="hero-meta">Free &amp; open source &middot; Bring Gemini, Groq, OpenRouter, or offline Ollama</p>
+        </div>
+      </section>
+
+      <!-- INTERACTIVE OVERLAY STAGE -->
+      <section class="stage-section" aria-label="Interactive overlay preview">
+        <div class="container">
+          <div class="stage-controls">
+            <div class="scenario-tabs" role="tablist" aria-label="Sample meeting scenarios">
+              <button class="scenario-tab active" role="tab" aria-selected="true" data-scenario="interview" type="button">
+                Technical interview
+              </button>
+              <button class="scenario-tab" role="tab" aria-selected="false" data-scenario="general" type="button">
+                General question
+              </button>
+              <button class="scenario-tab" role="tab" aria-selected="false" data-scenario="context" type="button">
+                Grounded in docs
+              </button>
+              <button class="scenario-tab" role="tab" aria-selected="false" data-scenario="smalltalk" type="button">
+                Small talk
+              </button>
+            </div>
+
+            <div class="share-toggle" role="group" aria-label="Screen share perspective">
+              <button class="share-btn active" type="button" data-view="you" aria-pressed="true">
+                What you see
+              </button>
+              <button class="share-btn" type="button" data-view="them" aria-pressed="false">
+                What they see
+              </button>
+            </div>
+          </div>
+
+          <div class="meeting-stage" id="meetingStage">
+            <!-- Simulated minimalist call chrome -->
+            <div class="call-chrome">
+              <div class="call-window-meta">
+                <span>Weekly Architecture Sync</span>
+                <span class="call-time">14:22</span>
+              </div>
+              <div class="call-badge-row">
+                <span class="call-indicator" id="shareStateLabel">Screen sharing active</span>
+              </div>
+            </div>
+
+            <div class="call-grid">
+              <div class="participant-tile">
+                <div class="participant-avatar">RK</div>
+                <div class="participant-meta">
+                  <span class="participant-name">Rohan Kulkarni</span>
+                  <div class="mini-bars" aria-hidden="true">
+                    <span></span><span></span><span></span><span></span>
+                  </div>
+                </div>
+              </div>
+              <div class="participant-tile muted-tile">
+                <div class="participant-avatar">Y</div>
+                <div class="participant-meta">
+                  <span class="participant-name">You</span>
+                  <span class="participant-role">Sharing screen</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Replica of Xavi's actual smoked-graphite HUD -->
+            <div class="hud-mockup" id="hudMockup" aria-live="polite">
+              <div class="hud-topbar">
+                <img src="assets/xavi-icon.png" alt="" width="18" height="18" class="hud-icon" />
+                <span class="hud-question" id="hudQuestion">
+                  "Why use a cache with a TTL instead of invalidating on every write?"
+                </span>
+                <span class="hud-return" aria-hidden="true">
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="9 10 4 15 9 20" />
+                    <path d="M20 4v7a4 4 0 0 1-4 4H4" />
+                  </svg>
+                </span>
+              </div>
+              <div class="hud-body">
+                <div class="hud-meta-row">
+                  <span class="hud-ticker">Them &middot; Live transcript</span>
+                  <span class="hud-mode-pill" id="hudModePill">Xavi &middot; General &middot; 410ms</span>
+                </div>
+                <div class="hud-cue" id="hudCue">
+                  Lead with why invalidation is tricky, then own the staleness tradeoff.
+                </div>
+                <p class="hud-answer" id="hudAnswer"></p>
+                <div class="hud-citations" id="hudCitations" hidden></div>
+              </div>
+              <div class="hud-toolbar">
+                <div class="hud-tools">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                  </svg>
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                    <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                    <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                  </svg>
+                </div>
+                <span class="hud-tools-center">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                    <line x1="4" y1="10" x2="4" y2="14" />
+                    <line x1="8" y1="6" x2="8" y2="18" />
+                    <line x1="12" y1="3" x2="12" y2="21" />
+                    <line x1="16" y1="6" x2="16" y2="18" />
+                    <line x1="20" y1="10" x2="20" y2="14" />
+                  </svg>
+                </span>
+                <div class="hud-tools hud-tools-text">
+                  <span>&lsaquo; 2/3 &rsaquo;</span>
+                  <span>Shorter</span>
+                  <span>Copy</span>
+                  <kbd>D</kbd>
+                </div>
+              </div>
+            </div>
+
+            <div class="share-hidden-note" id="shareHiddenNote" hidden>
+              Excluded from screen capture via Windows <code>WDA_EXCLUDEFROMCAPTURE</code> &amp; DWM frame stripping.
+            </div>
+
+            <div class="call-controls" aria-hidden="true">
+              <span class="call-ctrl">Mute</span>
+              <span class="call-ctrl">Stop Video</span>
+              <span class="call-ctrl active-share">Sharing</span>
+              <span class="call-ctrl end-btn">Leave</span>
+            </div>
+          </div>
+          <p class="stage-caption">
+            Interactive simulation of Xavi&rsquo;s overlay HUD over a video call. Switch scenarios above or toggle
+            screen-share view to see how capture exclusion behaves.
+          </p>
+        </div>
+      </section>
+
+      <!-- COMPARISON -->
+      <section class="section" id="compare">
+        <div class="container">
+          <div class="section-head">
+            <p class="section-eyebrow">Why Xavi</p>
+            <h2 class="section-title">Everything you wanted from Cluely, owned by you.</h2>
+            <p class="section-desc">
+              Screen-share invisibility shouldn&rsquo;t be locked behind a $149.99/month subscription.
+              Xavi keeps the desktop HUD open source, local-first, and model-agnostic.
+            </p>
+          </div>
+
+          <div class="table-wrap">
+            <table class="compare-table">
+              <thead>
+                <tr>
+                  <th scope="col">Capability</th>
+                  <th scope="col" class="col-xavi">Xavi</th>
+                  <th scope="col">Cluely</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Pricing</th>
+                  <td class="col-xavi"><strong>$0 &middot; Open source</strong> (bring your own API key or run local)</td>
+                  <td>Starter $0 (limited) &middot; Pro ~$39.99/mo &middot; Stealth ~$149.99/mo*</td>
+                </tr>
+                <tr>
+                  <th scope="row">Screen-share invisibility</th>
+                  <td class="col-xavi">
+                    <span class="cell-check">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
+                      Included via Windows <code>WDA_EXCLUDEFROMCAPTURE</code>
+                    </span>
+                  </td>
+                  <td>Requires Pro + Undetectability tier</td>
+                </tr>
+                <tr>
+                  <th scope="row">Live transcription</th>
+                  <td class="col-xavi">Unlimited local <code>faster-whisper</code> + Silero VAD gating</td>
+                  <td>Cloud-hosted, metered on free tier</td>
+                </tr>
+                <tr>
+                  <th scope="row">AI providers</th>
+                  <td class="col-xavi">Gemini 2.5 Flash, Groq, OpenRouter, LM Studio, OpenAI, or Ollama</td>
+                  <td>Bundled subscription models</td>
+                </tr>
+                <tr>
+                  <th scope="row">Meeting context &amp; recall</th>
+                  <td class="col-xavi">PDF, DOCX, Markdown, URLs, folders, Git/PR &middot; hybrid SQLite FTS5</td>
+                  <td>Built-in prompts &amp; cloud meeting notes</td>
+                </tr>
+                <tr>
+                  <th scope="row">Data residency</th>
+                  <td class="col-xavi">Stored locally in <code>%APPDATA%\Xavi\xavi.db</code></td>
+                  <td>Managed vendor cloud</td>
+                </tr>
+                <tr>
+                  <th scope="row">Platform support</th>
+                  <td class="col-xavi">Windows 10 / 11</td>
+                  <td>macOS &amp; Windows</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="table-footnote">
+            *Cluely tier pricing reflects publicly listed standard rates as of December 2026 and varies with promotional or annual billing.
+          </p>
+        </div>
+      </section>
+
+      <!-- FEATURES -->
+      <section class="section" id="features">
+        <div class="container">
+          <div class="section-head">
+            <p class="section-eyebrow">Built for live calls</p>
+            <h2 class="section-title">Calm under pressure. Sharp on the details.</h2>
+          </div>
+
+          <div class="feature-rows">
+            <article class="feature-row">
+              <div class="feature-copy">
+                <h3>Borderless, click-through, invisible to capture</h3>
+                <p>
+                  Xavi strips Windows non-client title bars in-process via DWM so there is no white frame
+                  flash or tiling-manager seam. Keep it locked so clicks pass straight into Zoom, Meet,
+                  or Teams, and nudge it across monitors without ever stealing focus.
+                </p>
+              </div>
+              <div class="feature-visual">
+                <div class="layer-diagram" aria-hidden="true">
+                  <div class="layer-box"><span>Remote screen share</span><span class="layer-meta">Sees call only</span></div>
+                  <div class="layer-box"><span>Windows DWM compositor</span><span class="layer-meta">WDA_EXCLUDEFROMCAPTURE</span></div>
+                  <div class="layer-box layer-highlight"><span>Xavi overlay HUD</span><span class="layer-meta">Click-through &middot; Your eyes only</span></div>
+                </div>
+              </div>
+            </article>
+
+            <article class="feature-row reverse">
+              <div class="feature-copy">
+                <h3>Human-sounding answers that stay technically grounded</h3>
+                <p>
+                  Intent gating keeps small talk natural and general concepts clean so your pre-meeting
+                  notes never hijack unrelated questions. When a question actually touches your docs or
+                  code, Xavi cites exact line windows and pairs the reply with a 1-line delivery cue.
+                </p>
+              </div>
+              <div class="feature-visual">
+                <div class="tone-card">
+                  <div class="tone-block bad">
+                    <span class="tone-label">Avoid</span>
+                    <p>&ldquo;Employing a TTL-based caching strategy primarily simplifies distributed state management while accepting eventual consistency.&rdquo;</p>
+                  </div>
+                  <div class="tone-block good">
+                    <span class="tone-label">Xavi</span>
+                    <p>&ldquo;Manual invalidation gets messy once multiple paths update the same data. A short TTL cleans itself up, and you just decide how much staleness users can tolerate.&rdquo;</p>
+                  </div>
+                </div>
+              </div>
+            </article>
+
+            <article class="feature-row">
+              <div class="feature-copy">
+                <h3>Unlimited local audio &amp; transcription</h3>
+                <p>
+                  Captures system audio through Windows WASAPI loopback alongside optional microphone
+                  input for clean <code>You:</code> vs <code>Them:</code> separation. Silero VAD ONNX
+                  gates out silence and keyboard noise before reaching <code>faster-whisper</code>.
+                </p>
+              </div>
+              <div class="feature-visual">
+                <div class="pipeline-list" aria-hidden="true">
+                  <div class="pipe-step"><span>01</span><strong>WASAPI Loopback + Mic</strong><small>soxr 16 kHz</small></div>
+                  <div class="pipe-step"><span>02</span><strong>Silero VAD ONNX</strong><small>Noise gated</small></div>
+                  <div class="pipe-step"><span>03</span><strong>faster-whisper</strong><small>Local &middot; $0/min</small></div>
+                  <div class="pipe-step"><span>04</span><strong>Intent Gate + Stream</strong><small>Gemini &middot; Groq &middot; Ollama</small></div>
+                </div>
+              </div>
+            </article>
+
+            <article class="feature-row reverse">
+              <div class="feature-copy">
+                <h3>Prep once. Remember every call.</h3>
+                <p>
+                  Save reusable Prep Profiles, import <code>.ics</code> calendar invites, drop in PDFs,
+                  DOCX files, public URLs, or local folders (plus optional Git/PR context). During the
+                  call Xavi captures live action items, then auto-saves searchable Markdown notes and
+                  follow-up drafts into SQLite FTS5.
+                </p>
+              </div>
+              <div class="feature-visual">
+                <div class="source-grid" aria-hidden="true">
+                  <div class="source-tile"><strong>Prep Profiles</strong><span>Reusable setups per call type</span></div>
+                  <div class="source-tile"><strong>Hybrid Search</strong><span>FTS5 BM25 + embeddings</span></div>
+                  <div class="source-tile"><strong>Live Action Items</strong><span>Extracted every few turns</span></div>
+                  <div class="source-tile"><strong>Meeting Vault</strong><span>SQLite history &amp; .md export</span></div>
+                </div>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- PRIVACY & ARCHITECTURE -->
+      <section class="section" id="privacy">
+        <div class="container">
+          <div class="section-head">
+            <p class="section-eyebrow">Security &amp; privacy</p>
+            <h2 class="section-title">Local by default. Auditable down to the socket.</h2>
+          </div>
+          <div class="privacy-grid">
+            <div class="privacy-item">
+              <h3>Authenticated loopback</h3>
+              <p>The Python sidecar binds an ephemeral <code>127.0.0.1:0</code> port guarded by a per-launch random token and origin checks.</p>
+            </div>
+            <div class="privacy-item">
+              <h3>OS-encrypted keys</h3>
+              <p>API keys are stored encrypted via Electron <code>safeStorage</code>—never written as plaintext config files or bundled into builds.</p>
+            </div>
+            <div class="privacy-item">
+              <h3>Offline-capable</h3>
+              <p>Pair local <code>faster-whisper</code> with Ollama or LM Studio to run transcription, context retrieval, and replies without leaving your machine.</p>
+            </div>
+            <div class="privacy-item">
+              <h3>Hardened imports</h3>
+              <p>Strict CSP, navigation lockdown, SSRF-guarded URL fetching, and validated GitHub CLI arguments keep external input contained.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SHORTCUTS -->
+      <section class="section" id="shortcuts">
+        <div class="container">
+          <div class="section-head">
+            <p class="section-eyebrow">Keyboard first</p>
+            <h2 class="section-title">Global hotkeys that stay out of the way.</h2>
+            <p class="section-desc">Every core shortcut works from inside any meeting app and can be rebound in Settings.</p>
+          </div>
+          <div class="shortcut-list">
+            <div class="shortcut-item"><span>Hide / show overlay</span><kbd>Ctrl + Shift + H</kbd></div>
+            <div class="shortcut-item"><span>Lock / unlock overlay</span><kbd>Ctrl + Shift + L</kbd></div>
+            <div class="shortcut-item"><span>Fast reply from latest turn</span><kbd>Ctrl + Shift + Space</kbd></div>
+            <div class="shortcut-item"><span>Context-grounded reply</span><kbd>Ctrl + Shift + D</kbd></div>
+            <div class="shortcut-item"><span>Screen-aware multimodal reply</span><kbd>Ctrl + Shift + S</kbd></div>
+            <div class="shortcut-item"><span>Cancel reply &amp; reset</span><kbd>Ctrl + Shift + R</kbd></div>
+            <div class="shortcut-item"><span>Nudge overlay position</span><kbd>Ctrl + Shift + Arrows</kbd></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- DOWNLOAD / INSTALL -->
+      <section class="section download-section" id="download">
+        <div class="container">
+          <div class="section-head">
+            <p class="section-eyebrow">Get started</p>
+            <h2 class="section-title">Download Xavi for Windows.</h2>
+            <p class="section-desc">
+              Requires Windows 10 or 11. Grab a release build on GitHub or run directly from source in under two minutes.
+            </p>
+          </div>
+
+          <div class="download-grid">
+            <div class="download-card">
+              <h3>GitHub Releases</h3>
+              <p class="download-desc">
+                Open-source desktop builds and source archives published directly from the repository.
+                You can also build an NSIS installer or portable executable locally with <code>npm run pack:win</code>.
+              </p>
+              <div class="download-actions">
+                <a
+                  class="btn btn-primary"
+                  href="https://github.com/meetcodz/Xavi/releases"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Open Releases
+                </a>
+                <a
+                  class="btn btn-secondary"
+                  href="https://github.com/meetcodz/Xavi#readme"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Read setup docs
+                </a>
+              </div>
+              <p class="req-note">Windows 10/11 &middot; Node.js 18+ &middot; Python 3.12+ (for local sidecar)</p>
+            </div>
+
+            <div class="download-card code-card">
+              <div class="code-card-head">
+                <h3>Run from source</h3>
+                <button class="copy-btn" type="button" id="copyInstall" aria-label="Copy install commands">
+                  Copy
+                </button>
+              </div>
+              <pre id="installCmd"><code>git clone https://github.com/meetcodz/Xavi.git
+cd Xavi
+npm install
+python -m venv backend\.venv
+backend\.venv\Scripts\pip install -r backend\requirements.txt
+npm run dev</code></pre>
+              <p class="req-note">
+                Add your Gemini or Groq key inside <strong>Settings</strong> (OS-encrypted), or pick local <strong>Ollama</strong>.
+              </p>
+            </div>
+          </div>
+
+          <p class="ethics-note">
+            Please follow your organization&rsquo;s policies and applicable laws regarding meeting transcription,
+            recording, and AI assistance.
+          </p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <div class="footer-brand">
+          <img src="assets/xavi-icon.png" alt="" width="20" height="20" />
+          <span>Xavi</span>
+        </div>
+        <div class="footer-links">
+          <a href="https://github.com/meetcodz/Xavi" target="_blank" rel="noopener noreferrer">Source</a>
+          <a href="https://github.com/meetcodz/Xavi/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+          <a href="https://github.com/meetcodz/Xavi#readme" target="_blank" rel="noopener noreferrer">Documentation</a>
+          <a href="https://github.com/meetcodz/Xavi/issues" target="_blank" rel="noopener noreferrer">Issues</a>
+        </div>
+        <p class="footer-copy">Open-source meeting assistant &middot; Windows desktop</p>
+      </div>
+    </footer>
+
+    <script src="app.js"></script>
+  </body>
+</html>
